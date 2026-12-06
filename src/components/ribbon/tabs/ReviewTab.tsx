@@ -70,6 +70,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                 aiAssistantIntent: 'grammar',
                 aiAssistantTriggerTimestamp: Date.now(),
                 showSpellCheckPane: false,
+                showSpellBrowserPane: false,
                 showTranslatePane: false,
                 showQuickBlocksPane: false,
                 showFormatterPane: false,
@@ -149,7 +150,13 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
 
         {/* 4. Spell Check v2 */}
         <button
-          onClick={() => onUpdateSettings({ showSpellCheckPane: !settings.showSpellCheckPane })}
+          onClick={() => {
+            const nextOpen = !settings.showSpellCheckPane;
+            onUpdateSettings({
+              showSpellCheckPane: nextOpen,
+              ...(nextOpen ? { showSpellBrowserPane: false } : {}),
+            });
+          }}
           title="Toggle Spell Check v2 Panel"
           className={`flex flex-col items-center justify-start px-2 py-1 rounded cursor-pointer transition-all border min-w-[56px] ${
             settings.showSpellCheckPane
@@ -164,6 +171,47 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           />
           <span className="text-[11px] font-medium leading-tight text-center text-neutral-700">
             Spell<br />Check v2
+          </span>
+        </button>
+
+        {/* 5. Spell Browser (Uses native browser spellcheck & disables document context menu) */}
+        <button
+          onClick={() => {
+            const nextOpen = !settings.showSpellBrowserPane;
+            onUpdateSettings({
+              showSpellBrowserPane: nextOpen,
+              ...(nextOpen
+                ? {
+                    browserSpellCheckEnabled: settings.browserSpellCheckEnabled ?? true,
+                    showSpellCheckPane: false,
+                  }
+                : {}),
+            });
+          }}
+          title="Open Spell using browser (Disables document right-click menu so browser spellcheck menu works)"
+          className={`flex flex-col items-center justify-start px-2 py-1 rounded cursor-pointer transition-all border min-w-[56px] ${
+            settings.showSpellBrowserPane
+              ? isDarkUi
+                ? 'bg-[#064e3b] border-[#10b981] text-[#34d399] shadow-xs'
+                : 'bg-[#e6f4ea] border-[#059669] text-[#059669] shadow-xs'
+              : isDarkUi
+              ? 'border-transparent hover:bg-white/10 text-neutral-300'
+              : 'border-transparent hover:bg-white hover:border-neutral-300 text-neutral-700'
+          }`}
+        >
+          <RibbonIcon
+            name="globe"
+            size={22}
+            className={`mb-0.5 ${
+              settings.showSpellBrowserPane
+                ? isDarkUi
+                  ? 'text-[#34d399]'
+                  : 'text-[#059669]'
+                : 'text-[#059669]'
+            }`}
+          />
+          <span className="text-[11px] font-medium leading-tight text-center">
+            Spell<br />Browser
           </span>
         </button>
 

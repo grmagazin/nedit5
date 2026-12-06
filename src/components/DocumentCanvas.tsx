@@ -370,6 +370,12 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
     spellTarget: null,
   });
 
+  useEffect(() => {
+    if (settings.showSpellBrowserPane) {
+      setContextMenu((prev) => (prev.isOpen ? { ...prev, isOpen: false, spellTarget: null } : prev));
+    }
+  }, [settings.showSpellBrowserPane]);
+
   // Hyperlink Dialog State (triggered from Context Menu or canvas)
   const [showLinkModal, setShowLinkModal] = useState(false);
 
@@ -473,6 +479,11 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
   }, [showPageBreaks, pageDimensions.minHeight, docHeight, pageBreakCalibratedHeight]);
 
   const handleContextMenu = (e: React.MouseEvent) => {
+    // When "Spell using browser" sidebar is open, document context menu is inactive
+    // so native browser spellcheck right-click menu works directly over the editor.
+    if (settings.showSpellBrowserPane) {
+      return;
+    }
     if (
       document.querySelector('[data-word-modal="true"], .word-modal-backdrop, #word-file-backstage, .file-backstage-container')
     ) {

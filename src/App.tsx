@@ -148,6 +148,10 @@ const SpellCheckSidebar = safeLazy(
   () => import('./components/SpellCheckSidebar').then((m) => ({ default: m.SpellCheckSidebar })),
   { name: 'SpellCheckSidebar', timeoutMs: 12000 }
 );
+const SpellBrowserSidebar = safeLazy(
+  () => import('./components/SpellBrowserSidebar').then((m) => ({ default: m.SpellBrowserSidebar })),
+  { name: 'SpellBrowserSidebar', timeoutMs: 12000 }
+);
 const TranslateSidebar = safeLazy(
   () => import('./components/TranslateSidebar').then((m) => ({ default: m.TranslateSidebar })),
   { name: 'TranslateSidebar', timeoutMs: 12000 }
@@ -381,6 +385,9 @@ export default function App() {
       showFormatterPane: false,
       showQuickBlocksPane: false,
       showVoiceCommandPane: false,
+      showSpellCheckPane: false,
+      showSpellBrowserPane: false,
+      browserSpellCheckEnabled: false,
       isFocusMode: false,
       isRibbonCollapsed: false,
       viewMode: 'print',
@@ -851,6 +858,24 @@ export default function App() {
       cancelled = true;
     };
   }, [editor, settings.showSpellCheckPane]);
+
+  // Sync native browser spellcheck attribute on ProseMirror editable root
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !editor.view?.dom) return;
+    const dom = editor.view.dom as HTMLElement;
+    const shouldEnableBrowserSpell =
+      !settings.showSpellCheckPane &&
+      (settings.showSpellBrowserPane
+        ? (settings.browserSpellCheckEnabled ?? true)
+        : Boolean(settings.browserSpellCheckEnabled));
+    dom.setAttribute('spellcheck', shouldEnableBrowserSpell ? 'true' : 'false');
+    dom.spellcheck = shouldEnableBrowserSpell;
+  }, [
+    editor,
+    settings.showSpellCheckPane,
+    settings.showSpellBrowserPane,
+    settings.browserSpellCheckEnabled,
+  ]);
 
   // Flush pending auto-save immediately if user closes or reloads page
   useEffect(() => {
@@ -1560,6 +1585,34 @@ export default function App() {
               <SpellCheckSidebar
                 editor={editor}
                 onClose={() => handleUpdateSettings({ showSpellCheckPane: false })}
+              />
+            </Suspense>
+          </LazyModuleBoundary>
+        )}
+
+        {/* Spell using browser Right Toolbar (Toggled via Spell Browser button in Review tab) */}
+        {settings.showSpellBrowserPane && (
+          <LazyModuleBoundary
+            moduleName="SpellBrowserSidebar"
+            onClose={() => handleUpdateSettings({ showSpellBrowserPane: false })}
+            variant="sidebar"
+            fallbackTitle="Spell using browser"
+          >
+            <Suspense fallback={<SidebarLoadingFallback />}>
+              <SpellBrowserSidebar
+                editor={editor}
+                themeMode={effectiveThemeMode}
+                browserSpellEnabled={settings.browserSpellCheckEnabled ?? true}
+                onToggleBrowserSpell={(enabled: boolean) =>
+                  handleUpdateSettings({ browserSpellCheckEnabled: enabled })
+                }
+                onOpenSpellCheckV2={() =>
+                  handleUpdateSettings({
+                    showSpellBrowserPane: false,
+                    showSpellCheckPane: true,
+                  })
+                }
+                onClose={() => handleUpdateSettings({ showSpellBrowserPane: false })}
               />
             </Suspense>
           </LazyModuleBoundary>

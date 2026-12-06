@@ -1721,3 +1721,20 @@ div[data-type="math-block"] {
   filter: brightness(1.06);
   border-color: #dcfce7 !important;
 }
+
+@keyframes condexNotActiveGreenFlash {
+  0%, 100% {
+    background-color: rgba(22, 163, 74, 0.14);
+    border-color: rgba(34, 197, 94, 0.55);
+    box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.22);
+  }
+  50% {
+    background-color: rgba(34, 197, 94, 0.30);
+    border-color: rgba(74, 222, 128, 0.95);
+    box-shadow: 0 0 14px rgba(34, 197, 94, 0.42);
+  }
+}
+
+.condex-inactive-green-flash {
+  animation: condexNotActiveGreenFlash 2.2s ease-in-out infinite;
+}

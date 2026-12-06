@@ -104,6 +104,8 @@ export interface DocumentSettings {
   showQuickBlocksPane?: boolean;
   showVoiceCommandPane?: boolean;
   showSpellCheckPane?: boolean;
+  showSpellBrowserPane?: boolean;
+  browserSpellCheckEnabled?: boolean;
   showFormatterPane?: boolean;
   isFocusMode?: boolean;
   isRibbonCollapsed?: boolean;
