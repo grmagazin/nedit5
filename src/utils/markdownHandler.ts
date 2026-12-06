@@ -1,7 +1,16 @@
 import { Editor } from '@tiptap/react';
 import TurndownService from 'turndown';
-import { marked } from 'marked';
+import { Marked } from 'marked';
 import { DocumentSettings, DocumentStats } from '../types';
+import { escapeHtmlText, sanitizeImportedHtml } from './htmlSanitizer';
+import {
+  asyncDeleteCache,
+  asyncGetCache,
+  asyncPutCache,
+  asyncSaveDocumentContent,
+  asyncSaveDocumentSettings,
+  saveLocalContentSnapshot,
+} from './indexedDbStorage';
 
 export interface MarkdownFrontmatter {
   title?: string;
@@ -39,6 +48,7 @@ export interface MarkdownDocumentPackage {
     readingTimeMinutes: number;
   };
   settings: DocumentSettings;
+  explicitFrontmatterSettings?: Partial<DocumentSettings>;
   generatedAt: string;
 }
 
@@ -58,6 +68,27 @@ export const STORAGE_KEY_SETTINGS = 'wordpad_document_settings';
  * Configure Turndown with GFM tables, strikethrough, task lists, and formatting.
  */
 export function createConfiguredTurndown(): TurndownService {
+  const inlineCellTurndown = new TurndownService({
+    headingStyle: 'atx',
+    emDelimiter: '*',
+    strongDelimiter: '**',
+    codeBlockStyle: 'fenced',
+  });
+  inlineCellTurndown.addRule('mark', {
+    filter: ['mark'],
+    replacement: (content) => `==${content}==`,
+  });
+  inlineCellTurndown.addRule('mathInline', {
+    filter: (node) =>
+      node.nodeName === 'SPAN' &&
+      (node.getAttribute('data-type') === 'math-inline' ||
+        node.classList.contains('tiptap-math-inline')),
+    replacement: (_content, node) => {
+      const latex = (node as HTMLElement).getAttribute('data-latex') || node.textContent || '';
+      return latex ? `$${latex}$` : '';
+    },
+  });
+
   const turndown = new TurndownService({
     headingStyle: 'atx',
     hr: '---',
@@ -67,7 +98,7 @@ export function createConfiguredTurndown(): TurndownService {
     strongDelimiter: '**',
   });
 
-  // Table rule for GFM markdown tables
+  // Table rule for GFM markdown tables preserving inline bold/italic/code/links/math
   turndown.addRule('tables', {
     filter: 'table',
     replacement: function (_content, node) {
@@ -79,31 +110,29 @@ export function createConfiguredTurndown(): TurndownService {
       let maxCols = 0;
 
       rows.forEach((row) => {
-        const cells = Array.from(row.cells).map((cell) =>
-          cell.textContent?.trim().replace(/\|/g, '\\|').replace(/\n+/g, ' ') || ''
-        );
+        const cells = Array.from(row.cells).map((cell) => {
+          const cellMd = inlineCellTurndown
+            .turndown(cell.innerHTML || '')
+            .trim()
+            .replace(/\|/g, '\\|')
+            .replace(/\s*\n+\s*/g, ' ');
+          return cellMd;
+        });
         if (cells.length > maxCols) maxCols = cells.length;
         tableData.push(cells);
       });
 
       if (tableData.length === 0 || maxCols === 0) return '';
 
-      // Normalize all rows to maxCols
       tableData.forEach((row) => {
         while (row.length < maxCols) row.push('');
       });
 
       let md = '\n\n';
-
-      // Header row
       const headerRow = tableData[0];
       md += '| ' + headerRow.join(' | ') + ' |\n';
-
-      // Separator row
       const sep = headerRow.map(() => '---');
       md += '| ' + sep.join(' | ') + ' |\n';
-
-      // Body rows
       for (let i = 1; i < tableData.length; i++) {
         md += '| ' + tableData[i].join(' | ') + ' |\n';
       }
@@ -112,7 +141,7 @@ export function createConfiguredTurndown(): TurndownService {
     },
   });
 
-  // Task list rule for TipTap taskItems
+  // Task list rule for TipTap taskItems (collapsing inner wrapper paragraphs)
   turndown.addRule('taskItems', {
     filter: function (node) {
       return (
@@ -127,12 +156,38 @@ export function createConfiguredTurndown(): TurndownService {
       const isChecked =
         el.getAttribute('data-checked') === 'true' ||
         (el.querySelector('input[type="checkbox"]') as HTMLInputElement)?.checked === true;
-      const cleanContent = content.trim().replace(/^\[[ x]\]\s*/i, '');
+      const cleanContent = content
+        .trim()
+        .replace(/^\[[ x]\]\s*/i, '')
+        .replace(/\s*\n+\s*/g, ' ');
       return `\n- [${isChecked ? 'x' : ' '}] ${cleanContent}\n`;
     },
   });
 
-  // Underline / Highlight rule
+  // Math Inline & Block rules
+  turndown.addRule('mathInline', {
+    filter: (node) =>
+      node.nodeName === 'SPAN' &&
+      (node.getAttribute('data-type') === 'math-inline' ||
+        node.classList.contains('tiptap-math-inline')),
+    replacement: (_content, node) => {
+      const latex = (node as HTMLElement).getAttribute('data-latex') || node.textContent || '';
+      return latex ? `$${latex}$` : '';
+    },
+  });
+
+  turndown.addRule('mathBlock', {
+    filter: (node) =>
+      node.nodeName === 'DIV' &&
+      (node.getAttribute('data-type') === 'math-block' ||
+        node.classList.contains('tiptap-math-block')),
+    replacement: (_content, node) => {
+      const latex = (node as HTMLElement).getAttribute('data-latex') || node.textContent || '';
+      return latex ? `\n\n$$\n${latex.trim()}\n$$\n\n` : '';
+    },
+  });
+
+  // Underline / Highlight / Subscript / Superscript
   turndown.addRule('underline', {
     filter: ['u'],
     replacement: function (content) {
@@ -147,7 +202,6 @@ export function createConfiguredTurndown(): TurndownService {
     },
   });
 
-  // Subscript and Superscript
   turndown.addRule('subscript', {
     filter: ['sub'],
     replacement: function (content) {
@@ -292,18 +346,17 @@ export function parseMarkdownString(rawText: string): MarkdownInspectionResult {
   let contentWithoutFrontmatter = rawText;
   const frontmatter: MarkdownFrontmatter = {};
 
-  // Check for YAML frontmatter block: ^---\n([\s\S]*?)\n---
-  const frontmatterMatch = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  // Check for YAML frontmatter block including empty-body or EOF-terminated frontmatter
+  const frontmatterMatch = rawText.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (frontmatterMatch) {
     const yamlContent = frontmatterMatch[1];
     contentWithoutFrontmatter = rawText.slice(frontmatterMatch[0].length);
 
-    yamlContent.split('\n').forEach((line) => {
+    yamlContent.split(/\r?\n/).forEach((line) => {
       const colonIndex = line.indexOf(':');
       if (colonIndex > 0) {
         const key = line.slice(0, colonIndex).trim();
         let value = line.slice(colonIndex + 1).trim();
-        // Remove quotes if present
         if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
           value = value.slice(1, -1);
         }
@@ -312,32 +365,81 @@ export function parseMarkdownString(rawText: string): MarkdownInspectionResult {
     });
   }
 
-  // Parse Markdown to HTML via marked
+  // Protect code blocks and inline code while converting extended markdown syntax (math, highlight, sub/sup)
+  const codePlaceholders: string[] = [];
+  const mathPlaceholders: string[] = [];
+
+  let preparedMd = contentWithoutFrontmatter.replace(/```[\s\S]*?```/g, (m) => {
+    const idx = codePlaceholders.length;
+    codePlaceholders.push(m);
+    return `@@NEDIT_CODE_${idx}@@`;
+  });
+  preparedMd = preparedMd.replace(/`[^`\n]+`/g, (m) => {
+    const idx = codePlaceholders.length;
+    codePlaceholders.push(m);
+    return `@@NEDIT_CODE_${idx}@@`;
+  });
+
+  // Display math $$...$$
+  preparedMd = preparedMd.replace(/\$\$\s*([\s\S]+?)\s*\$\$/g, (_m, latex: string) => {
+    const idx = mathPlaceholders.length;
+    const escapedLatex = escapeHtmlText(latex.trim());
+    mathPlaceholders.push(`<div data-type="math-block" data-latex="${escapedLatex}">${escapedLatex}</div>`);
+    return `\n\n@@NEDIT_MATH_${idx}@@\n\n`;
+  });
+
+  // Inline math $...$ (avoid currency like "$10 and $20")
+  preparedMd = preparedMd.replace(/(^|[^\\$])\$(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)\$(?!\d)/g, (_m, prefix: string, latex: string) => {
+    const trimmed = latex.trim();
+    if (/^\d[\d,.]*$/.test(trimmed)) return `${prefix}$${latex}$`;
+    const idx = mathPlaceholders.length;
+    const escapedLatex = escapeHtmlText(trimmed);
+    mathPlaceholders.push(`<span data-type="math-inline" data-latex="${escapedLatex}">${escapedLatex}</span>`);
+    return `${prefix}@@NEDIT_MATH_${idx}@@`;
+  });
+
+  // Highlight, superscript, subscript extensions
+  preparedMd = preparedMd
+    .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
+    .replace(/\^([^\^\s\n]+)\^/g, '<sup>$1</sup>')
+    .replace(/(^|[^~])~([^~\s\n]+)~(?!~)/g, '$1<sub>$2</sub>');
+
+  // Restore code snippets so Marked renders fenced & inline code normally
+  preparedMd = preparedMd.replace(/@@NEDIT_CODE_(\d+)@@/g, (_m, i) => codePlaceholders[Number(i)] || '');
+
+  // Parse Markdown to HTML using an isolated Marked instance
   let htmlResult = '';
   try {
-    marked.setOptions({
-      gfm: true,
-      breaks: false,
-    });
-    const parsedHtml = marked.parse(contentWithoutFrontmatter);
+    const localMarked = new Marked({ gfm: true, breaks: false });
+    const parsedHtml = localMarked.parse(preparedMd);
     htmlResult = typeof parsedHtml === 'string' ? parsedHtml : '';
   } catch (err: any) {
     validationErrors.push('Markdown parsing error: ' + err.message);
-    htmlResult = `<p>${contentWithoutFrontmatter}</p>`;
+    htmlResult = `<p>${escapeHtmlText(contentWithoutFrontmatter)}</p>`;
   }
 
-  // Post-process HTML for TipTap taskItems and checklists
+  // Restore math HTML placeholders
+  htmlResult = htmlResult.replace(/<p>\s*@@NEDIT_MATH_(\d+)@@\s*<\/p>|@@NEDIT_MATH_(\d+)@@/g, (_m, blockIdx, inlineIdx) => {
+    const idx = Number(blockIdx ?? inlineIdx);
+    return mathPlaceholders[idx] || '';
+  });
+
+  // Post-process HTML for TipTap taskItems and sanitize unsafe HTML
   const parser = new DOMParser();
   const doc = parser.parseFromString(htmlResult, 'text/html');
 
-  // Convert task list checkboxes to TipTap task items if present
   const listItems = doc.querySelectorAll('li');
   listItems.forEach((li) => {
-    const checkbox = li.querySelector('input[type="checkbox"]');
+    const checkbox = li.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
     if (checkbox) {
-      const isChecked = (checkbox as HTMLInputElement).checked;
+      const isChecked = checkbox.checked || checkbox.hasAttribute('checked');
       li.setAttribute('data-type', 'taskItem');
       li.setAttribute('data-checked', isChecked ? 'true' : 'false');
+      checkbox.remove();
+      // Trim leading whitespace node left after checkbox removal
+      if (li.firstChild && li.firstChild.nodeType === Node.TEXT_NODE) {
+        li.firstChild.textContent = (li.firstChild.textContent || '').replace(/^\s+/, '');
+      }
       const parentUl = li.parentElement;
       if (parentUl && parentUl.tagName === 'UL') {
         parentUl.setAttribute('data-type', 'taskList');
@@ -345,8 +447,11 @@ export function parseMarkdownString(rawText: string): MarkdownInspectionResult {
     }
   });
 
+  const finalHtml = sanitizeImportedHtml(doc.body.innerHTML);
+  const sanitizedDoc = parser.parseFromString(finalHtml, 'text/html');
+
   // Extract images
-  const imgEls = Array.from(doc.querySelectorAll('img'));
+  const imgEls = Array.from(sanitizedDoc.querySelectorAll('img'));
   const images: MarkdownImageRef[] = imgEls.map((img) => {
     const src = img.getAttribute('src') || '';
     const alt = img.getAttribute('alt') || 'image';
@@ -355,20 +460,30 @@ export function parseMarkdownString(rawText: string): MarkdownInspectionResult {
     return { alt, src, isBase64, sizeBytes };
   });
 
-  const finalHtml = doc.body.innerHTML;
-  const plainText = doc.body.textContent || '';
+  const plainText = sanitizedDoc.body.textContent || '';
   const words = plainText.trim() ? plainText.trim().split(/\s+/).length : 0;
   const characters = plainText.length;
   const lines = rawText.split('\n').length;
-  const headingsCount = doc.querySelectorAll('h1, h2, h3, h4, h5, h6').length;
-  const tablesCount = doc.querySelectorAll('table').length;
-  const tasksCount = doc.querySelectorAll('li[data-type="taskItem"], input[type="checkbox"]').length;
+  const headingsCount = sanitizedDoc.querySelectorAll('h1, h2, h3, h4, h5, h6').length;
+  const tablesCount = sanitizedDoc.querySelectorAll('table').length;
+  const tasksCount = sanitizedDoc.querySelectorAll('li[data-type="taskItem"], input[type="checkbox"]').length;
   const readingTimeMinutes = Math.max(1, Math.ceil(words / 200));
 
   const resolvedTitle =
     frontmatter.title ||
-    doc.querySelector('h1')?.textContent?.trim() ||
+    sanitizedDoc.querySelector('h1')?.textContent?.trim() ||
     'Imported Markdown Document';
+
+  // Track only settings explicitly present in frontmatter so user's current theme/layout isn't clobbered
+  const explicitFrontmatterSettings: Partial<DocumentSettings> = {
+    title: resolvedTitle,
+  };
+  if (frontmatter.author) explicitFrontmatterSettings.author = frontmatter.author;
+  if (frontmatter.version) explicitFrontmatterSettings.version = frontmatter.version;
+  if (frontmatter.date) explicitFrontmatterSettings.createdDate = frontmatter.date;
+  if (frontmatter.margins) explicitFrontmatterSettings.margins = frontmatter.margins as any;
+  if (frontmatter.orientation) explicitFrontmatterSettings.orientation = frontmatter.orientation as any;
+  if (frontmatter.pageSize) explicitFrontmatterSettings.pageSize = frontmatter.pageSize as any;
 
   const docSettings: DocumentSettings = {
     title: resolvedTitle,
@@ -408,6 +523,7 @@ export function parseMarkdownString(rawText: string): MarkdownInspectionResult {
       readingTimeMinutes,
     },
     settings: docSettings,
+    explicitFrontmatterSettings,
     generatedAt: new Date().toISOString(),
   };
 
@@ -431,22 +547,29 @@ export function restoreMarkdownToEditor(
 ): void {
   if (!editor) return;
 
-  // Insert parsed HTML into editor
-  editor.commands.setContent(packageDoc.htmlContent);
+  const cleanHtml = sanitizeImportedHtml(packageDoc.htmlContent || '');
+  editor.commands.setContent(cleanHtml);
 
-  // Update settings
+  const settingsPatch: Partial<DocumentSettings> = {
+    ...(packageDoc.explicitFrontmatterSettings || { title: packageDoc.settings.title }),
+    updatedDate: new Date().toLocaleString(),
+  };
+
   if (onUpdateSettings) {
-    onUpdateSettings({
-      ...packageDoc.settings,
-      title: packageDoc.settings.title,
-      updatedDate: new Date().toLocaleString(),
-    });
+    onUpdateSettings(settingsPatch);
   }
 
-  // Update localStorage
+  // Persist to IndexedDB + timestamped localStorage snapshot
+  void asyncSaveDocumentContent(cleanHtml);
   try {
-    localStorage.setItem(STORAGE_KEY_CONTENT, packageDoc.htmlContent);
-    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(packageDoc.settings));
+    const existingRaw = localStorage.getItem(STORAGE_KEY_SETTINGS);
+    const parsedExisting = existingRaw ? JSON.parse(existingRaw) : null;
+    const mergedSettings =
+      parsedExisting && typeof parsedExisting === 'object' && !Array.isArray(parsedExisting)
+        ? { ...parsedExisting, ...settingsPatch }
+        : { ...packageDoc.settings, ...settingsPatch };
+    void asyncSaveDocumentSettings(mergedSettings);
+    saveLocalContentSnapshot(cleanHtml);
     saveMarkdownToLocalCache(packageDoc);
   } catch (err) {
     console.warn('LocalStorage error while restoring Markdown:', err);
@@ -457,23 +580,25 @@ export function restoreMarkdownToEditor(
   }
 }
 
+const IDB_MARKDOWN_FULL_KEY = 'wordpad_markdown_full';
+
 /**
- * Local cache management for Markdown backups.
+ * Local cache management for Markdown backups (metadata in localStorage, full payload in IndexedDB).
  */
 export function saveMarkdownToLocalCache(packageDoc: MarkdownDocumentPackage): void {
   try {
-    const compactCache = {
+    const compactMeta = {
       timestamp: packageDoc.generatedAt,
       title: packageDoc.settings.title,
       words: packageDoc.stats.words,
       lines: packageDoc.stats.lines,
       imagesCount: packageDoc.images.length,
       sizeBytes: new Blob([packageDoc.markdownContent]).size,
-      packageDoc,
     };
-    localStorage.setItem(STORAGE_KEY_MARKDOWN_CACHE, JSON.stringify(compactCache));
+    localStorage.setItem(STORAGE_KEY_MARKDOWN_CACHE, JSON.stringify(compactMeta));
+    void asyncPutCache(IDB_MARKDOWN_FULL_KEY, packageDoc);
   } catch (err) {
-    console.warn('Unable to cache Markdown in localStorage:', err);
+    console.warn('Unable to cache Markdown metadata:', err);
   }
 }
 
@@ -481,16 +606,37 @@ export function loadMarkdownFromLocalCache(): any | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_MARKDOWN_CACHE);
     if (!raw) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch (err) {
     console.warn('Failed to load Markdown from cache:', err);
     return null;
   }
 }
 
+export async function asyncLoadMarkdownFromLocalCache(): Promise<any | null> {
+  const meta = loadMarkdownFromLocalCache();
+  const fullPkg = await asyncGetCache<MarkdownDocumentPackage>(IDB_MARKDOWN_FULL_KEY);
+  if (fullPkg) {
+    return {
+      ...(meta || {
+        timestamp: fullPkg.generatedAt,
+        title: fullPkg.settings?.title,
+        words: fullPkg.stats?.words || 0,
+        lines: fullPkg.stats?.lines || 0,
+        imagesCount: fullPkg.images?.length || 0,
+        sizeBytes: new Blob([fullPkg.markdownContent || '']).size,
+      }),
+      packageDoc: fullPkg,
+    };
+  }
+  return meta;
+}
+
 export function clearMarkdownLocalCache(): void {
   try {
     localStorage.removeItem(STORAGE_KEY_MARKDOWN_CACHE);
+    void asyncDeleteCache(IDB_MARKDOWN_FULL_KEY);
   } catch (err) {
     console.warn('Failed to clear Markdown cache:', err);
   }

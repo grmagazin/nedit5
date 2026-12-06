@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Editor } from '@tiptap/react';
 import {
   X,
@@ -54,6 +54,15 @@ export const NavigationPane: React.FC<NavigationPaneProps> = ({
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [feedbackMessage, setFeedbackMessage] = useState('');
   const [workspaceScrollTop, setWorkspaceScrollTop] = useState(0);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    };
+  }, []);
 
   // Monitor canvas workspace scroll and cursor position with 100ms throttle
   useEffect(() => {
@@ -319,9 +328,11 @@ export const NavigationPane: React.FC<NavigationPaneProps> = ({
       .run();
 
     setFeedbackMessage('Replaced 1 match');
-    setTimeout(() => setFeedbackMessage(''), 2500);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setFeedbackMessage(''), 2500);
 
-    setTimeout(() => {
+    if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    jumpTimerRef.current = setTimeout(() => {
       if (searchResults.length > 1) {
         const nextIdx = Math.min(activeMatchIndex, searchResults.length - 2);
         if (searchResults[nextIdx]) {
@@ -350,7 +361,8 @@ export const NavigationPane: React.FC<NavigationPaneProps> = ({
       .run();
 
     setFeedbackMessage(`Replaced ${count} ${count === 1 ? 'match' : 'matches'}`);
-    setTimeout(() => setFeedbackMessage(''), 3000);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setFeedbackMessage(''), 3000);
     setActiveMatchIndex(0);
   };
 
@@ -366,7 +378,8 @@ export const NavigationPane: React.FC<NavigationPaneProps> = ({
       .run();
 
     setFeedbackMessage('Replaced');
-    setTimeout(() => setFeedbackMessage(''), 2000);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setFeedbackMessage(''), 2000);
   };
 
   const handleHeadingClick = (headingText: string) => {

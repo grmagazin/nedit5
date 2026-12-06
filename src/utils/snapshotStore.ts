@@ -1,9 +1,11 @@
 /**
  * snapshotStore.ts
- * Reliable In-Memory and Multi-Tier Storage Cache for Document Screen Snapshots.
- * Solves LocalStorage 5MB quota exceeded limits and guarantees immediate delivery
+ * Reliable In-Memory and IndexedDB Storage Cache for Document Screen Snapshots.
+ * Eliminates LocalStorage 5MB quota limits and guarantees immediate delivery
  * to lazy-loaded components like ImageWizardSidebar.
  */
+
+import { asyncGetCache, asyncPutCache } from './indexedDbStorage';
 
 export interface SnapshotMetadata {
   id: string;
@@ -46,59 +48,43 @@ class SnapshotStore {
     this.inMemorySnapshot = dataUrl;
     this.pendingForWizard = dataUrl;
 
-    // 1. Safe SessionStorage (survives page navigations without quota crash)
+    // 1. Persist heavy base64 snapshot asynchronously in IndexedDB
+    void asyncPutCache('word_doc_cached_snapshot', dataUrl);
+
+    // 2. Store only lightweight metadata in sessionStorage & clean legacy localStorage entry
     try {
       if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('word_doc_cached_snapshot', dataUrl);
+        sessionStorage.setItem(
+          'word_doc_cached_snapshot_meta',
+          JSON.stringify({ source, timestamp: Date.now(), bytes: dataUrl.length })
+        );
       }
-    } catch (e) {
-      console.warn('SessionStorage quota warning for snapshot', e);
-    }
-
-    // 2. Safe LocalStorage (catch QuotaExceededError without crashing)
-    try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('word_doc_cached_snapshot', dataUrl);
+        localStorage.removeItem('word_doc_cached_snapshot');
       }
-    } catch (e) {
-      console.warn('LocalStorage quota limit exceeded for snapshot; in-memory cache preserved.', e);
-    }
+    } catch {}
 
     // 3. Notify all currently registered listeners
     this.notifyListeners(dataUrl);
 
-    // 4. Broadcast CustomEvent immediately and with delayed retries
-    // to guarantee delivery if ImageWizard is currently lazy-loading!
+    // 4. Broadcast CustomEvent immediately to guarantee delivery if ImageWizard is lazy-loading
     this.broadcastWithRetries(dataUrl);
   }
 
   /**
-   * Retrieve latest snapshot from in-memory cache, sessionStorage, or localStorage
+   * Retrieve latest snapshot from in-memory cache (hydrating asynchronously from IndexedDB if needed)
    */
   public getLatestSnapshot(): string | null {
     if (this.inMemorySnapshot) {
       return this.inMemorySnapshot;
     }
 
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        const sessionCached = sessionStorage.getItem('word_doc_cached_snapshot');
-        if (sessionCached && sessionCached.length > 50) {
-          this.inMemorySnapshot = sessionCached;
-          return sessionCached;
-        }
+    void asyncGetCache<string>('word_doc_cached_snapshot').then((cached) => {
+      if (cached && cached.length > 50 && !this.inMemorySnapshot) {
+        this.inMemorySnapshot = cached;
+        this.notifyListeners(cached);
       }
-    } catch {}
-
-    try {
-      if (typeof localStorage !== 'undefined') {
-        const localCached = localStorage.getItem('word_doc_cached_snapshot');
-        if (localCached && localCached.length > 50) {
-          this.inMemorySnapshot = localCached;
-          return localCached;
-        }
-      }
-    } catch {}
+    });
 
     return null;
   }

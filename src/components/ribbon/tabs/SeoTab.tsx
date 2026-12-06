@@ -1,15 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Editor } from '@tiptap/react';
-import {
-  Target,
-  Heading,
-  Link as LinkIcon,
-  Image as ImageIcon,
-  BookOpen,
-  Zap,
-  BarChart3,
-  SearchCheck,
-} from 'lucide-react';
+import { RibbonIcon } from '../RibbonIcons';
 import { DocumentSettings } from '../../../types';
 
 const KeywordDensityModal = React.lazy(() => import('../../modals/KeywordDensityModal'));
@@ -30,6 +21,28 @@ export const SeoTab: React.FC<SeoTabProps> = ({
   onNotify,
 }) => {
   const [showKeywordModal, setShowKeywordModal] = useState(false);
+  const [headingCount, setHeadingCount] = useState(0);
+
+  useEffect(() => {
+    if (!editor) {
+      setHeadingCount(0);
+      return;
+    }
+
+    const computeHeadings = () => {
+      let count = 0;
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === 'heading') count++;
+      });
+      setHeadingCount(count);
+    };
+
+    computeHeadings();
+    editor.on('update', computeHeadings);
+    return () => {
+      editor.off('update', computeHeadings);
+    };
+  }, [editor]);
 
   const notify = (msg: string) => {
     if (onNotify) {
@@ -186,7 +199,7 @@ export const SeoTab: React.FC<SeoTabProps> = ({
             title="Keywords — Focus keyword density & frequency"
             className="p-2 rounded-lg border border-transparent hover:bg-white hover:border-neutral-300 text-neutral-700 hover:text-neutral-900 cursor-pointer transition-all flex items-center justify-center min-w-[34px] min-h-[34px]"
           >
-            <Target size={20} className="text-[#db2777]" />
+            <RibbonIcon name="target" size={20} className="text-[#db2777]" />
           </button>
 
           {/* 2. Headings */}
@@ -195,7 +208,7 @@ export const SeoTab: React.FC<SeoTabProps> = ({
             title="Headings — Inspect H1, H2, H3 hierarchy"
             className="p-2 rounded-lg border border-transparent hover:bg-white hover:border-neutral-300 text-neutral-700 hover:text-neutral-900 cursor-pointer transition-all flex items-center justify-center min-w-[34px] min-h-[34px]"
           >
-            <Heading size={20} className="text-[#334155]" />
+            <RibbonIcon name="heading" size={20} className="text-[#334155]" />
           </button>
 
           {/* 3. Links */}
@@ -204,7 +217,7 @@ export const SeoTab: React.FC<SeoTabProps> = ({
             title="Links — Check anchor text & link health"
             className="p-2 rounded-lg border border-transparent hover:bg-white hover:border-neutral-300 text-neutral-700 hover:text-neutral-900 cursor-pointer transition-all flex items-center justify-center min-w-[34px] min-h-[34px]"
           >
-            <LinkIcon size={20} className="text-[#334155]" />
+            <RibbonIcon name="link" size={20} className="text-[#334155]" />
           </button>
 
           {/* 4. Images */}
@@ -213,7 +226,7 @@ export const SeoTab: React.FC<SeoTabProps> = ({
             title="Images — Audit missing ALT text attributes"
             className="p-2 rounded-lg border border-transparent hover:bg-white hover:border-neutral-300 text-neutral-700 hover:text-neutral-900 cursor-pointer transition-all flex items-center justify-center min-w-[34px] min-h-[34px]"
           >
-            <ImageIcon size={20} className="text-[#334155]" />
+            <RibbonIcon name="image" size={20} className="text-[#334155]" />
           </button>
 
           {/* 5. Readability */}
@@ -222,7 +235,7 @@ export const SeoTab: React.FC<SeoTabProps> = ({
             title="Readability — Flesch reading ease & grade score"
             className="p-2 rounded-lg border border-transparent hover:bg-white hover:border-neutral-300 text-neutral-700 hover:text-neutral-900 cursor-pointer transition-all flex items-center justify-center min-w-[34px] min-h-[34px]"
           >
-            <BookOpen size={20} className="text-[#334155]" />
+            <RibbonIcon name="book-open" size={20} className="text-[#334155]" />
           </button>
 
           {/* 6. Optimize */}
@@ -231,7 +244,7 @@ export const SeoTab: React.FC<SeoTabProps> = ({
             title="Optimize — Auto-fix heading hierarchy & tags"
             className="p-2 rounded-lg border border-transparent hover:bg-white hover:border-neutral-300 text-neutral-700 hover:text-neutral-900 cursor-pointer transition-all flex items-center justify-center min-w-[34px] min-h-[34px]"
           >
-            <Zap size={20} className="text-[#f59e0b]" />
+            <RibbonIcon name="zap" size={20} className="text-[#f59e0b]" />
           </button>
         </div>
 
@@ -260,7 +273,8 @@ export const SeoTab: React.FC<SeoTabProps> = ({
                 : 'bg-white hover:bg-neutral-50 border-neutral-300 text-neutral-700 hover:text-neutral-900'
             }`}
           >
-            <BarChart3
+            <RibbonIcon
+              name="bar-chart-3"
               size={18}
               className={
                 settings.showSeoPane
@@ -304,7 +318,7 @@ export const SeoTab: React.FC<SeoTabProps> = ({
           >
             <span className="text-[9px] text-neutral-400 uppercase block">Headings</span>
             <span className={`font-bold ${isDarkUi ? 'text-[#60a5fa]' : 'text-[#185abd]'}`}>
-              {editor?.getJSON().content?.filter((n: any) => n.type === 'heading').length || 0} Found
+              {headingCount} Found
             </span>
           </div>
           <button
@@ -315,7 +329,7 @@ export const SeoTab: React.FC<SeoTabProps> = ({
                 : 'bg-[#f0f4f9] hover:bg-[#e2ebf6] text-neutral-800 border-neutral-300'
             }`}
           >
-            <SearchCheck size={14} className={isDarkUi ? 'text-[#60a5fa]' : 'text-[#185abd]'} />
+            <RibbonIcon name="search-check" size={14} className={isDarkUi ? 'text-[#60a5fa]' : 'text-[#185abd]'} />
             <span>Quick Audit</span>
           </button>
         </div>

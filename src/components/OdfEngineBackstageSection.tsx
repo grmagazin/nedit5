@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings } from '../types';
+import { escapeHtmlText, sanitizeImportedHtml } from '../utils/htmlSanitizer';
 import {
   exportOdfPackage,
   parseOdfPackage,
@@ -11,6 +12,7 @@ import {
   getSampleOdfHtml,
   OdfInspectionResult,
 } from '../utils/odfHandler';
+import { printEngineDocumentation } from '../utils/printEngineDocs';
 import {
   FolderArchive,
   Download,
@@ -69,11 +71,20 @@ export const OdfEngineBackstageSection: React.FC<OdfEngineBackstageSectionProps>
   const [lastGeneratedBlob, setLastGeneratedBlob] = useState<Blob | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const notify = (msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 4000);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => setStatusMessage(null), 4000);
   };
 
   // Load initial local cache on mount
@@ -84,17 +95,15 @@ export const OdfEngineBackstageSection: React.FC<OdfEngineBackstageSectionProps>
     }
   }, []);
 
-  // Update iframe preview content when inspectResult changes or view changes
-  useEffect(() => {
-    if (inspectorView === 'preview' && previewIframeRef.current && inspectResult?.editorHtml) {
-      const doc = previewIframeRef.current.contentDocument;
-      if (doc) {
-        doc.open();
-        const html = `<!DOCTYPE html>
+  const previewSrcDoc = useMemo(() => {
+    if (!inspectResult?.editorHtml) return '';
+    const safeTitle = escapeHtmlText(inspectResult.title || 'OpenDocument Preview');
+    const safeBody = sanitizeImportedHtml(inspectResult.editorHtml);
+    return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8"/>
-  <title>${inspectResult.title}</title>
+  <title>${safeTitle}</title>
   <style>
     body { font-family: Calibri, 'Segoe UI', Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 800px; margin: 40px auto; padding: 0 20px; }
     h1 { color: #0f172a; border-bottom: 2px solid #0e7490; padding-bottom: 6px; }
@@ -107,15 +116,9 @@ export const OdfEngineBackstageSection: React.FC<OdfEngineBackstageSectionProps>
     code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 13px; }
   </style>
 </head>
-<body>
-  ${inspectResult.editorHtml}
-</body>
+<body>${safeBody}</body>
 </html>`;
-        doc.write(html);
-        doc.close();
-      }
-    }
-  }, [inspectorView, inspectResult]);
+  }, [inspectResult]);
 
   // Upload and parse user ODF package
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -257,7 +260,8 @@ export const OdfEngineBackstageSection: React.FC<OdfEngineBackstageSectionProps>
   const handleCopyXml = (xmlStr: string) => {
     navigator.clipboard.writeText(xmlStr);
     setCopiedSnippet(true);
-    setTimeout(() => setCopiedSnippet(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedSnippet(false), 2000);
   };
 
   // Clear cache
@@ -290,14 +294,24 @@ export const OdfEngineBackstageSection: React.FC<OdfEngineBackstageSectionProps>
           </div>
         </div>
 
-        {/* Top Header Close Button */}
-        <button
-          onClick={onClose}
-          className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-lg transition-colors cursor-pointer"
-          title="Close & Return to Document"
-        >
-          <X size={20} />
-        </button>
+        {/* Top Header Action & Close Buttons */}
+        <div className="flex items-center space-x-2 engine-no-print">
+          <button
+            onClick={() => printEngineDocumentation('OpenDocument ODF Engine Documentation')}
+            className="px-3 py-1.5 bg-cyan-50 hover:bg-cyan-100 text-[#0e7490] border border-cyan-200 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
+            title="Print ODF Engine Documentation"
+          >
+            <Printer size={14} />
+            <span>Print Docs</span>
+          </button>
+          <button
+            onClick={onClose}
+            className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-lg transition-colors cursor-pointer"
+            title="Close & Return to Document"
+          >
+            <X size={20} />
+          </button>
+        </div>
       </div>
 
       {/* Notifications and Alerts */}
@@ -751,9 +765,10 @@ export const OdfEngineBackstageSection: React.FC<OdfEngineBackstageSectionProps>
                     </div>
                     <div className="border border-neutral-200 rounded-lg overflow-hidden bg-white h-[500px]">
                       <iframe
-                        ref={previewIframeRef}
                         title="OpenDocument Preview"
                         className="w-full h-full border-0"
+                        sandbox=""
+                        srcDoc={previewSrcDoc}
                       />
                     </div>
                   </div>

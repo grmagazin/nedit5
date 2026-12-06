@@ -55,7 +55,10 @@ export const SymbolsPickerModal: React.FC<SymbolsPickerModalProps> = ({
     try {
       const stored = localStorage.getItem(STORAGE_KEY_RECENT_SYMBOLS);
       if (stored) {
-        setRecentSymbols(JSON.parse(stored));
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) {
+          setRecentSymbols(parsed);
+        }
       }
     } catch (e) {
       console.warn('Failed to load recent symbols from localStorage:', e);

@@ -6,14 +6,19 @@
  */
 
 import { PageSize, PageOrientation, PageMargin } from '../types';
+import { escapeHtmlText } from './htmlSanitizer';
 
 export interface PdfPrintOptions {
   pageSize?: PageSize;
   orientation?: PageOrientation;
   margins?: PageMargin;
-  customMargins?: { top: number; bottom: number; left: number; right: number };
+  customMargins?: { top?: number; bottom?: number; left?: number; right?: number };
   printBackgrounds?: boolean;
   highContrast?: boolean;
+  printPaperColor?: boolean;
+  paperColor?: string;
+  isDarkPaper?: boolean;
+  useDedicatedSheets?: boolean;
   documentTitle?: string;
   // Smart Table Print Formatting Options
   tablePrintWidth?: '100%' | '90%' | 'auto';
@@ -28,20 +33,58 @@ export interface PdfPrintOptions {
   footerCenter?: string;
 }
 
-const PAGE_SIZE_CSS: Record<PageSize, string> = {
+export interface PdfInspectionResult {
+  fileName: string;
+  fileSizeBytes: number;
+  pdfVersion: string;
+  isValidPdf: boolean;
+  pageCount: number;
+  title?: string;
+  author?: string;
+  creator?: string;
+  producer?: string;
+  extractedText: string;
+  extractedHtml: string;
+  isCompressedOrEncrypted: boolean;
+}
+
+const NAMED_PAGE_SIZE_CSS: Partial<Record<PageSize, string>> = {
   a4: 'A4',
   letter: 'letter',
   legal: 'legal',
   a3: 'A3',
   a5: 'A5',
-  executive: '7.25in 10.5in',
-  tabloid: '11in 17in',
   b5: 'B5',
   a6: 'A6',
-  folio: '8.5in 13in',
-  statement: '5.5in 8.5in',
-  ledger: '17in 11in',
 };
+
+const DIMENSION_PAGE_SIZE_CSS: Partial<Record<PageSize, [string, string]>> = {
+  executive: ['7.25in', '10.5in'],
+  tabloid: ['11in', '17in'],
+  folio: ['8.5in', '13in'],
+  statement: ['5.5in', '8.5in'],
+  ledger: ['11in', '17in'], // portrait base; ledger swaps to 17in 11in when landscape or default
+};
+
+export function getPageSizeCssRule(
+  pageSize: PageSize = 'a4',
+  orientation: PageOrientation = 'portrait'
+): string {
+  const named = NAMED_PAGE_SIZE_CSS[pageSize];
+  if (named) {
+    return `${named} ${orientation}`;
+  }
+  const dims = DIMENSION_PAGE_SIZE_CSS[pageSize];
+  if (dims) {
+    const [shortSide, longSide] = dims;
+    // Per CSS Paged Media L3, explicit lengths should not be followed by orientation keywords
+    if (pageSize === 'ledger') {
+      return orientation === 'portrait' ? `${shortSide} ${longSide}` : `${longSide} ${shortSide}`;
+    }
+    return orientation === 'landscape' ? `${longSide} ${shortSide}` : `${shortSide} ${longSide}`;
+  }
+  return `A4 ${orientation}`;
+}
 
 const MARGINS_CSS: Record<PageMargin, string> = {
   normal: '25.4mm 25.4mm 25.4mm 25.4mm', // 1 inch Top Right Bottom Left
@@ -62,17 +105,25 @@ export function injectPdfPrintStyles(options: PdfPrintOptions = {}): () => void 
     customMargins,
     printBackgrounds = true,
     highContrast = false,
+    printPaperColor = false,
+    paperColor = '#ffffff',
+    isDarkPaper = false,
+    useDedicatedSheets = false,
     tablePrintWidth = '100%',
-    tableBetterViewGrids = true,
-    printHeadersFooters = true,
   } = options;
 
-  const rawSize = PAGE_SIZE_CSS[pageSize] || 'A4';
-  const sizeRule = `${rawSize} ${orientation}`;
+  const sizeRule = getPageSizeCssRule(pageSize, orientation);
 
   let marginRule = MARGINS_CSS[margins] || '25.4mm 25.4mm 25.4mm 25.4mm';
   if (margins === 'custom' && customMargins) {
-    marginRule = `${customMargins.top}mm ${customMargins.right}mm ${customMargins.bottom}mm ${customMargins.left}mm`;
+    const topIn = Math.max(0, Number(customMargins.top ?? 1));
+    const rightIn = Math.max(0, Number(customMargins.right ?? 1));
+    const bottomIn = Math.max(0, Number(customMargins.bottom ?? 1));
+    const leftIn = Math.max(0, Number(customMargins.left ?? 1));
+    marginRule = `${topIn}in ${rightIn}in ${bottomIn}in ${leftIn}in`;
+  }
+  if (useDedicatedSheets) {
+    marginRule = '0';
   }
 
   const styleId = 'dynamic-pdf-print-style-rules';
@@ -83,7 +134,67 @@ export function injectPdfPrintStyles(options: PdfPrintOptions = {}): () => void 
     document.head.appendChild(styleEl);
   }
 
-  const targetTableWidth = tablePrintWidth === '90%' ? '90%' : '100%';
+  const applyPaperTint = Boolean(printPaperColor && !highContrast && paperColor);
+  const effectivePaperBg = applyPaperTint ? paperColor : '#ffffff';
+  const effectivePaperInk = applyPaperTint
+    ? isDarkPaper
+      ? '#f3f4f6'
+      : paperColor.trim().toLowerCase() === '#fbf8ee'
+      ? '#2c231c'
+      : '#0f172a'
+    : '#0f172a';
+  const colorAdjustMode = (printBackgrounds || applyPaperTint) && !highContrast ? 'exact' : 'initial';
+
+  const targetTableWidth = tablePrintWidth === '90%' ? '90%' : tablePrintWidth === 'auto' ? 'auto' : '100%';
+  const highContrastRules = highContrast
+    ? `
+      body, .ProseMirror, .tiptap, p, span, div, li, blockquote, code, pre, h1, h2, h3, h4, h5, h6 {
+        color: #000000 !important;
+        background: #ffffff !important;
+        border-color: #000000 !important;
+      }
+      th {
+        background: #f3f4f6 !important;
+        color: #000000 !important;
+      }
+      img, svg {
+        filter: grayscale(100%) contrast(1.25) !important;
+      }
+    `
+    : '';
+
+  const darkPaperTypographyRules =
+    applyPaperTint && isDarkPaper
+      ? `
+      .print-page-sheet,
+      .print-page-body,
+      .print-page-body p,
+      .print-page-body li,
+      .print-page-body h1,
+      .print-page-body h2,
+      .print-page-body h3,
+      .print-page-body h4,
+      .print-page-body h5,
+      .print-page-body h6,
+      #word-document-page .ProseMirror,
+      #word-document-page .ProseMirror h1,
+      #word-document-page .ProseMirror h2,
+      #word-document-page .ProseMirror h3 {
+        color: #f3f4f6 !important;
+      }
+      .print-page-sheet th,
+      .print-page-body th {
+        background-color: #374151 !important;
+        color: #f9fafb !important;
+        border-color: #4b5563 !important;
+      }
+      .print-page-sheet td,
+      .print-page-body td {
+        border-color: #4b5563 !important;
+        color: #f3f4f6 !important;
+      }
+      `
+      : '';
 
   styleEl.innerHTML = `
     @media print {
@@ -93,13 +204,32 @@ export function injectPdfPrintStyles(options: PdfPrintOptions = {}): () => void 
       }
 
       * {
-        -webkit-print-color-adjust: ${printBackgrounds ? 'exact' : 'initial'} !important;
-        print-color-adjust: ${printBackgrounds ? 'exact' : 'initial'} !important;
+        -webkit-print-color-adjust: ${colorAdjustMode} !important;
+        print-color-adjust: ${colorAdjustMode} !important;
       }
 
       html, body {
-        background: #ffffff !important;
-        color: #000000 !important;
+        background: ${effectivePaperBg} !important;
+        color: ${effectivePaperInk} !important;
+      }
+
+      #word-document-page,
+      .print-page,
+      .sepia-page,
+      .dark-page,
+      .theme-sepia #word-document-page,
+      .theme-fullDark #word-document-page,
+      .theme-canvasDark #word-document-page {
+        background: ${effectivePaperBg} !important;
+        background-color: ${effectivePaperBg} !important;
+        color: ${effectivePaperInk} !important;
+        box-shadow: none !important;
+      }
+
+      .sepia-page .ProseMirror,
+      .dark-page .ProseMirror {
+        color: ${effectivePaperInk} !important;
+        background-color: transparent !important;
       }
 
       /* Hide rulers, vertical guide lines, toolbar chrome completely */
@@ -220,18 +350,61 @@ export function injectPdfPrintStyles(options: PdfPrintOptions = {}): () => void 
 
       .ProseMirror img, .tiptap img, img,
       .ProseMirror figure, .tiptap figure, figure,
-      .math-block, .tiptap-table, table {
+      .math-block, .tiptap-math-block, .tiptap-table, table {
         break-inside: avoid !important;
         page-break-inside: avoid !important;
       }
 
+      .tiptap-math-inline, .tiptap-math-block, .katex {
+        color: #000000 !important;
+        background: transparent !important;
+      }
+
+      ul[data-type="taskList"] {
+        list-style: none !important;
+        padding-left: 4px !important;
+      }
+
+      li[data-type="taskItem"] {
+        display: flex !important;
+        align-items: flex-start !important;
+        gap: 6px !important;
+      }
+
+      blockquote {
+        border-left: 3px solid #334155 !important;
+        padding-left: 12px !important;
+        margin: 12px 0 !important;
+      }
+
       /* Multi-Page Paginated Print Sheets (Headers, Footers, Page Numbers on every page) */
-      #dedicated-print-container {
+      ${
+        useDedicatedSheets
+          ? `
+      body.printing-dedicated-sheets #word-canvas-workspace,
+      body.printing-dedicated-sheets #word-document-page {
+        display: none !important;
+        visibility: hidden !important;
+        height: 0 !important;
+        min-height: 0 !important;
+        max-height: 0 !important;
+        overflow: hidden !important;
+      }
+
+      body.printing-dedicated-sheets #dedicated-print-container {
         display: block !important;
+        visibility: visible !important;
         width: 100% !important;
         margin: 0 !important;
         padding: 0 !important;
-        background: #ffffff !important;
+        background: ${effectivePaperBg} !important;
+      }
+      `
+          : `
+      #dedicated-print-container {
+        display: none !important;
+      }
+      `
       }
 
       .print-page-sheet {
@@ -241,13 +414,14 @@ export function injectPdfPrintStyles(options: PdfPrintOptions = {}): () => void 
         break-inside: avoid !important;
         display: flex !important;
         flex-direction: column !important;
-        justify-content: space-between !important;
+        justify-content: flex-start !important;
         box-sizing: border-box !important;
         width: 100% !important;
-        min-height: 98vh !important;
-        height: auto !important;
-        background: #ffffff !important;
-        color: #0f172a !important;
+        min-height: 100vh !important;
+        height: 100vh !important;
+        overflow: hidden !important;
+        background: ${effectivePaperBg} !important;
+        color: ${effectivePaperInk} !important;
       }
 
       .print-page-sheet:last-child {
@@ -283,6 +457,25 @@ export function injectPdfPrintStyles(options: PdfPrintOptions = {}): () => void 
         color: #64748b !important;
         flex-shrink: 0 !important;
       }
+
+      ${darkPaperTypographyRules}
+      ${
+        applyPaperTint && isDarkPaper
+          ? `
+      .print-page-sheet .katex,
+      .print-page-sheet .tiptap-math-inline,
+      .print-page-sheet .tiptap-math-block {
+        color: #f3f4f6 !important;
+      }
+      .print-page-header,
+      .print-page-footer {
+        color: #9ca3af !important;
+        border-color: #4b5563 !important;
+      }
+      `
+          : ''
+      }
+      ${highContrastRules}
     }
   `;
 
@@ -304,37 +497,154 @@ export function executePrintToPdf(
   beforePrint?: () => void,
   afterPrint?: () => void
 ): void {
-  // 1. Inject print stylesheet rules
   const cleanup = injectPdfPrintStyles(options);
-
-  // 2. Set document title temporarily if specified so the browser defaults the PDF file name
   const originalTitle = document.title;
+
   if (options.documentTitle && options.documentTitle.trim()) {
     document.title = options.documentTitle.trim();
   }
+
+  if (options.useDedicatedSheets && typeof document !== 'undefined') {
+    document.body.classList.add('printing-dedicated-sheets');
+  }
+
+  let finished = false;
+  const handleFinish = () => {
+    if (finished) return;
+    finished = true;
+    document.title = originalTitle;
+    if (options.useDedicatedSheets && typeof document !== 'undefined') {
+      document.body.classList.remove('printing-dedicated-sheets');
+    }
+    if (afterPrint) {
+      afterPrint();
+    }
+    window.setTimeout(cleanup, 1500);
+  };
+
+  window.addEventListener('afterprint', handleFinish, { once: true });
 
   if (beforePrint) {
     beforePrint();
   }
 
-  // 3. Defer slightly to let DOM and styles settle, then invoke window.print()
   setTimeout(() => {
     try {
       window.print();
     } catch (err) {
       console.error('Print execution failed:', err);
     } finally {
-      // Restore original document title
-      document.title = originalTitle;
-
-      if (afterPrint) {
-        afterPrint();
-      }
-
-      // Cleanup style after print dialog closes
-      setTimeout(cleanup, 1500);
+      // Fallback cleanup in case browser does not fire afterprint (e.g., headless preview)
+      window.setTimeout(handleFinish, 800);
     }
   }, 250);
+}
+
+function decodePdfLiteralString(raw: string): string {
+  return raw
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\\(/g, '(')
+    .replace(/\\\)/g, ')')
+    .replace(/\\\\/g, '\\');
+}
+
+function readPdfInfoField(rawText: string, fieldName: string): string | undefined {
+  const parenRegex = new RegExp(`/${fieldName}\\s*\\(([^)]{1,300})\\)`);
+  const m = rawText.match(parenRegex);
+  if (m && m[1]) {
+    return decodePdfLiteralString(m[1]).trim() || undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Lightweight client-side PDF smart inspector & metadata/text scanner.
+ * Reads %PDF header, page tree count, Info dictionary metadata, and uncompressed text streams.
+ */
+export async function inspectPdfFile(file: File): Promise<PdfInspectionResult> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const decoder = new TextDecoder('latin1');
+  const rawContent = decoder.decode(bytes);
+
+  const headerMatch = rawContent.match(/%PDF-(\d\.\d)/);
+  const isValidPdf = Boolean(headerMatch);
+  const pdfVersion = headerMatch ? headerMatch[1] : 'Unknown';
+
+  // Count page objects accurately (exclude /Type /Pages parent nodes)
+  const pageMatches = rawContent.match(/\/Type\s*\/Page(?!s)\b/g);
+  const pageCount = pageMatches ? pageMatches.length : isValidPdf ? 1 : 0;
+
+  const title = readPdfInfoField(rawContent, 'Title');
+  const author = readPdfInfoField(rawContent, 'Author');
+  const creator = readPdfInfoField(rawContent, 'Creator');
+  const producer = readPdfInfoField(rawContent, 'Producer');
+  const isCompressedOrEncrypted =
+    /\/Encrypt\b/.test(rawContent) || /\/FlateDecode\b/.test(rawContent);
+
+  // Extract readable text segments from uncompressed Tj/TJ operators when present
+  const extractedChunks: string[] = [];
+  const textOpRegex = /\(([^()\r\n]{2,300})\)\s*Tj|\[([^\]]{2,600})\]\s*TJ/g;
+  let match: RegExpExecArray | null;
+  while ((match = textOpRegex.exec(rawContent)) !== null && extractedChunks.length < 400) {
+    if (match[1]) {
+      const cleaned = decodePdfLiteralString(match[1]).replace(/[^\x20-\x7E\u00A0-\u024F\s]/g, '').trim();
+      if (cleaned) extractedChunks.push(cleaned);
+    } else if (match[2]) {
+      const innerMatches = match[2].match(/\(([^()]{1,200})\)/g);
+      if (innerMatches) {
+        const joined = innerMatches
+          .map((s) => decodePdfLiteralString(s.slice(1, -1)))
+          .join('')
+          .replace(/[^\x20-\x7E\u00A0-\u024F\s]/g, '')
+          .trim();
+        if (joined) extractedChunks.push(joined);
+      }
+    }
+  }
+
+  const extractedText = extractedChunks.join(' ').replace(/\s{2,}/g, ' ').trim();
+  const cleanFileName = file.name.replace(/\.[^/.]+$/, '');
+  const metaTitle = title || cleanFileName;
+
+  const htmlParts: string[] = [
+    `<h1>${escapeHtmlText(metaTitle)}</h1>`,
+    `<p><strong>PDF Summary:</strong> ${pageCount} ${pageCount === 1 ? 'page' : 'pages'} &bull; ISO 32000 PDF ${escapeHtmlText(pdfVersion)} &bull; ${(file.size / 1024).toFixed(1)} KB</p>`,
+  ];
+  if (author || creator || producer) {
+    const metaDetails = [
+      author ? `Author: ${escapeHtmlText(author)}` : '',
+      creator ? `Creator: ${escapeHtmlText(creator)}` : '',
+      producer ? `Producer: ${escapeHtmlText(producer)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' &bull; ');
+    htmlParts.push(`<p><em>${metaDetails}</em></p>`);
+  }
+  if (extractedText) {
+    htmlParts.push(`<p>${escapeHtmlText(extractedText)}</p>`);
+  } else {
+    htmlParts.push(
+      `<blockquote>This PDF uses ${isCompressedOrEncrypted ? 'FlateDecode compression / binary object streams' : 'vector graphics streams'}. Document metadata was imported cleanly without altering binary stream integrity.</blockquote>`
+    );
+  }
+
+  return {
+    fileName: file.name,
+    fileSizeBytes: file.size,
+    pdfVersion,
+    isValidPdf,
+    pageCount,
+    title,
+    author,
+    creator,
+    producer,
+    extractedText,
+    extractedHtml: htmlParts.join(''),
+    isCompressedOrEncrypted,
+  };
 }
 
 /**

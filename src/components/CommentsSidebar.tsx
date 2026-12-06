@@ -129,9 +129,20 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
     });
   }, [comments, filterMode, searchQuery]);
 
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+    };
+  }, []);
+
   const showNotification = (msg: string) => {
     setFeedbackNotice(msg);
-    setTimeout(() => setFeedbackNotice(null), 2500);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setFeedbackNotice(null), 2500);
   };
 
   // Handle post new comment
@@ -263,7 +274,8 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
             type="button"
             onClick={() => {
               setShowComposer(true);
-              setTimeout(() => textareaRef.current?.focus(), 50);
+              if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+              focusTimerRef.current = setTimeout(() => textareaRef.current?.focus(), 50);
             }}
             title="Compose New Comment"
             className={`p-1.5 rounded transition-colors cursor-pointer ${
@@ -661,7 +673,8 @@ export const CommentsSidebar: React.FC<CommentsSidebarProps> = ({
           type="button"
           onClick={() => {
             setShowComposer(true);
-            setTimeout(() => textareaRef.current?.focus(), 50);
+            if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+            focusTimerRef.current = setTimeout(() => textareaRef.current?.focus(), 50);
           }}
           className="text-[#185abd] dark:text-blue-400 font-semibold hover:underline flex items-center space-x-1 cursor-pointer"
         >

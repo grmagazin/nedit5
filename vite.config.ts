@@ -18,5 +18,20 @@ export default defineConfig(() => {
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
+    esbuild: {
+      drop: ['debugger'],
+      pure: ['console.log', 'console.warn'],
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('/node_modules/@tiptap/') || id.includes('/node_modules/prosemirror-')) {
+              return 'tiptap-vendor';
+            }
+          },
+        },
+      },
+    },
   };
 });

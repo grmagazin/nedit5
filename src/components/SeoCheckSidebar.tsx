@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Editor } from '@tiptap/react';
 import { Search, RotateCw, X, ChevronDown, ChevronUp, Wrench, Check } from 'lucide-react';
 
@@ -147,6 +147,13 @@ export const SeoCheckSidebar: React.FC<SeoCheckSidebarProps> = ({
   const [linksOpen, setLinksOpen] = useState(true);
   const [structureOpen, setStructureOpen] = useState(true);
   const [fixSuccessMsg, setFixSuccessMsg] = useState<string | null>(null);
+  const fixTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (fixTimerRef.current) clearTimeout(fixTimerRef.current);
+    };
+  }, []);
 
   // Initial calculation on mount, then debounced by 1 second while typing
   const [analysis, setAnalysis] = useState(() => computeSeoAnalysis(editor, wordCount));
@@ -232,7 +239,8 @@ export const SeoCheckSidebar: React.FC<SeoCheckSidebarProps> = ({
     setAnalysis(computeSeoAnalysis(editor, wordCount));
     setRefreshKey((k) => k + 1);
     setFixSuccessMsg('Structure issues auto-fixed: H1 tag & headings hierarchy resolved!');
-    setTimeout(() => setFixSuccessMsg(null), 3500);
+    if (fixTimerRef.current) clearTimeout(fixTimerRef.current);
+    fixTimerRef.current = setTimeout(() => setFixSuccessMsg(null), 3500);
   };
 
   return (

@@ -1,23 +1,7 @@
 import React from 'react';
 import { Editor } from '@tiptap/react';
 import { DOMSerializer } from '@tiptap/pm/model';
-import {
-  Space,
-  RemoveFormatting,
-  Globe,
-  ShieldCheck,
-  Wand2,
-  BookOpen,
-  Combine,
-  Scissors,
-  FoldVertical,
-  Unlink,
-  ImageOff,
-  Ruler,
-  Eraser,
-  Tag,
-  Sparkles,
-} from 'lucide-react';
+import { RibbonIcon } from '../RibbonIcons';
 import { DocumentSettings } from '../../../types';
 import { cleanAllSpacing } from '../../../utils/spacingUtils';
 
@@ -77,8 +61,8 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
       notify(
         `Web Clean: Sanitized article content (tables preserved, ${res.junkElementsRemoved} web noise removed, ${res.divsCleaned} divs cleaned).`
       );
-    } catch (err) {
-      console.error('Web Clean error:', err);
+    } catch {
+      notify('Web Clean failed for current selection.');
     }
   };
 
@@ -91,8 +75,8 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
       notify(
         `Web Junk Clean: Sanitized article content and unwrapped ${res.tablesUnwrapped} tables to text (${res.junkElementsRemoved} web noise removed).`
       );
-    } catch (err) {
-      console.error('Web Junk Clean error:', err);
+    } catch {
+      notify('Web Junk Clean failed for current selection.');
     }
   };
 
@@ -161,8 +145,8 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
       notify(
         `Remove empty lines: ${emptyLinesRemoved} empty line${emptyLinesRemoved === 1 ? '' : 's'} removed, ${singleCharsMerged} character${singleCharsMerged === 1 ? '' : 's'} joined.`
       );
-    } catch (err) {
-      console.error('Error removing empty lines:', err);
+    } catch {
+      notify('Could not clean empty lines.');
     }
   };
 
@@ -373,7 +357,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Fix spaces"
             className={btnClass}
           >
-            <Space size={20} className="text-[#334155]" />
+            <RibbonIcon name="space" size={20} className="text-[#334155]" />
           </button>
 
           {/* 2. Clear format */}
@@ -383,7 +367,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Clear format"
             className={btnClass}
           >
-            <RemoveFormatting size={20} className="text-[#334155]" />
+            <RibbonIcon name="remove-formatting" size={20} className="text-[#334155]" />
           </button>
 
           {/* 3. Web clean (Keeps tables intact) */}
@@ -393,7 +377,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Web clean"
             className={btnClass}
           >
-            <Globe size={20} className="text-[#334155]" />
+            <RibbonIcon name="globe" size={20} className="text-[#334155]" />
           </button>
 
           {/* 4. Web junk clean (Unwraps/cleans tables to text) */}
@@ -403,7 +387,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Web junk clean"
             className={btnClass}
           >
-            <ShieldCheck size={20} className="text-[#334155]" />
+            <RibbonIcon name="shield-check" size={20} className="text-[#334155]" />
           </button>
 
           {/* 5. Normalize */}
@@ -413,7 +397,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Normalize"
             className={btnClass}
           >
-            <Wand2 size={20} className="text-[#334155]" />
+            <RibbonIcon name="wand-2" size={20} className="text-[#334155]" />
           </button>
 
           {/* 6. Clean wiki */}
@@ -423,7 +407,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Clean wiki"
             className={btnClass}
           >
-            <BookOpen size={20} className="text-[#334155]" />
+            <RibbonIcon name="book-open" size={20} className="text-[#334155]" />
           </button>
         </div>
 
@@ -446,7 +430,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Merge"
             className={btnClass}
           >
-            <Combine size={20} className="text-[#334155]" />
+            <RibbonIcon name="combine" size={20} className="text-[#334155]" />
           </button>
 
           {/* 8. Split */}
@@ -456,7 +440,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Split"
             className={btnClass}
           >
-            <Scissors size={20} className="text-[#334155]" />
+            <RibbonIcon name="scissors" size={20} className="text-[#334155]" />
           </button>
 
           {/* 9. Remove empty lines */}
@@ -466,7 +450,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Remove empty lines"
             className={btnClass}
           >
-            <FoldVertical size={20} className="text-[#334155]" />
+            <RibbonIcon name="fold-vertical" size={20} className="text-[#334155]" />
           </button>
         </div>
 
@@ -489,7 +473,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Rm Links"
             className={btnClass}
           >
-            <Unlink size={20} className="text-[#334155]" />
+            <RibbonIcon name="unlink" size={20} className="text-[#334155]" />
           </button>
 
           {/* 11. Rm Images */}
@@ -499,7 +483,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Rm Images"
             className={btnClass}
           >
-            <ImageOff size={20} className="text-[#334155]" />
+            <RibbonIcon name="image-off" size={20} className="text-[#334155]" />
           </button>
 
           {/* 12. Responsive */}
@@ -509,7 +493,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Responsive"
             className={btnClass}
           >
-            <Ruler size={20} className="text-[#334155]" />
+            <RibbonIcon name="ruler" size={20} className="text-[#334155]" />
           </button>
 
           {/* 13. Rm Attrs */}
@@ -519,7 +503,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Rm Attrs"
             className={btnClass}
           >
-            <Eraser size={20} className="text-[#334155]" />
+            <RibbonIcon name="eraser" size={20} className="text-[#334155]" />
           </button>
 
           {/* 14. Clean Tags / Rm Tags */}
@@ -529,7 +513,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Clean Tags"
             className={btnClass}
           >
-            <Tag size={20} className="text-[#334155]" />
+            <RibbonIcon name="tag" size={20} className="text-[#334155]" />
           </button>
 
           {/* 15. Spacing */}
@@ -543,7 +527,7 @@ export const ConvertTab: React.FC<ConvertTabProps> = ({
             aria-label="Spacing"
             className={btnClass}
           >
-            <Sparkles size={20} className="text-[#334155]" />
+            <RibbonIcon name="sparkles" size={20} className="text-[#334155]" />
           </button>
 
           {/* 16. Table to DIV converter */}

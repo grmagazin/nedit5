@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Editor } from '@tiptap/react';
 import { 
   Save, 
@@ -18,6 +18,7 @@ import {
 import { DocumentSettings, ThemeMode } from '../types';
 import { BackstageTab } from './FileBackstage';
 import { SearchCommandBar } from './SearchCommandBar';
+import { getDefaultPageColorForTheme, resolveThemeMode } from '../utils/themeUtils';
 
 interface RibbonHeaderProps {
   editor: Editor | null;
@@ -58,8 +59,15 @@ export const RibbonHeader: React.FC<RibbonHeaderProps> = ({
 }) => {
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [manualSaveFeedback, setManualSaveFeedback] = useState<string | null>(null);
+  const saveFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const effectiveThemeMode = settings.themeMode || (settings.isDarkMode ? 'fullDark' : 'light');
+  useEffect(() => {
+    return () => {
+      if (saveFeedbackTimerRef.current) clearTimeout(saveFeedbackTimerRef.current);
+    };
+  }, []);
+
+  const effectiveThemeMode = resolveThemeMode(settings);
   const isDarkHeader = effectiveThemeMode === 'fullDark' || effectiveThemeMode === 'canvasDark';
   const isSepiaHeader = effectiveThemeMode === 'sepia';
 
@@ -142,7 +150,8 @@ export const RibbonHeader: React.FC<RibbonHeaderProps> = ({
               onClick={() => {
                 onSave();
                 setManualSaveFeedback('Saved locally!');
-                setTimeout(() => setManualSaveFeedback(null), 2200);
+                if (saveFeedbackTimerRef.current) clearTimeout(saveFeedbackTimerRef.current);
+                saveFeedbackTimerRef.current = setTimeout(() => setManualSaveFeedback(null), 2200);
               }}
               title="Save manually to Local DB (Ctrl+S)"
               className="relative p-1 rounded hover:bg-white/20 active:scale-95 transition-all text-white cursor-pointer group flex items-center justify-center"
@@ -292,6 +301,7 @@ export const RibbonHeader: React.FC<RibbonHeaderProps> = ({
             onUpdateSettings({
               themeMode: nextMode,
               isDarkMode: nextMode === 'canvasDark' || nextMode === 'fullDark',
+              pageColor: getDefaultPageColorForTheme(nextMode),
             });
           }}
           title={`Theme: ${

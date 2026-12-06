@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   body {
@@ -734,9 +735,27 @@ body.table-dragging * {
     margin: 25.4mm 25.4mm 25.4mm 25.4mm;
   }
 
-  /* Multi-Page Paginated Print Sheets */
-  #dedicated-print-container {
+  /* Multi-Page Paginated Print Sheets (Active only when Print Workstation triggers Browser Print) */
+  body:not(.printing-dedicated-sheets) #dedicated-print-container {
+    display: none !important;
+    visibility: hidden !important;
+    height: 0 !important;
+    overflow: hidden !important;
+  }
+
+  body.printing-dedicated-sheets #word-canvas-workspace,
+  body.printing-dedicated-sheets #word-document-page {
+    display: none !important;
+    visibility: hidden !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    max-height: 0 !important;
+    overflow: hidden !important;
+  }
+
+  body.printing-dedicated-sheets #dedicated-print-container {
     display: block !important;
+    visibility: visible !important;
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -750,11 +769,12 @@ body.table-dragging * {
     break-inside: avoid !important;
     display: flex !important;
     flex-direction: column !important;
-    justify-content: space-between !important;
+    justify-content: flex-start !important;
     box-sizing: border-box !important;
     width: 100% !important;
-    min-height: 98vh !important;
-    height: auto !important;
+    min-height: 100vh !important;
+    height: 100vh !important;
+    overflow: hidden !important;
     background: #ffffff !important;
     color: #0f172a !important;
   }
@@ -886,17 +906,32 @@ body.table-dragging * {
   .dark-page,
   .theme-fullDark .dark-page,
   .sepia-page,
+  .theme-sepia .sepia-page,
+  .theme-sepia #word-document-page,
+  .theme-fullDark #word-document-page,
   .theme-canvasDark #word-document-page {
+    background: #ffffff !important;
     background-color: #ffffff !important;
     color: #0f172a !important;
     box-shadow: none !important;
   }
 
-  .ProseMirror {
-    color: #0f172a;
+  .ProseMirror,
+  .sepia-page .ProseMirror,
+  .theme-sepia .sepia-page .ProseMirror,
+  .dark-page .ProseMirror,
+  .theme-fullDark .dark-page .ProseMirror {
+    color: #0f172a !important;
     background-color: transparent !important;
     text-shadow: none !important;
     box-shadow: none !important;
+  }
+
+  .sepia-page .ProseMirror blockquote,
+  .theme-sepia .sepia-page .ProseMirror blockquote {
+    background-color: #f8fafc !important;
+    border-left-color: #334155 !important;
+    color: #0f172a !important;
   }
 
   /* Fit every table to printable width and clear minimal column widths */
@@ -1025,6 +1060,85 @@ body.table-dragging * {
     display: none !important;
   }
 
+  /* Hide Backstage during normal document print; show it cleanly when printing Engine Docs */
+  body:not(.printing-engine-docs) .backstage-root,
+  body:not(.printing-engine-docs) .backstage-root *,
+  body:not(.printing-engine-docs) #word-file-backstage,
+  body:not(.printing-engine-docs) #word-file-backstage * {
+    display: none !important;
+    visibility: hidden !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    max-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+  }
+
+  /* Engine Documentation Print Mode: Hide main editor workspace & backstage chrome, flow engine docs cleanly across pages */
+  body.printing-engine-docs #word-canvas-workspace,
+  body.printing-engine-docs #word-page-zoom-container,
+  body.printing-engine-docs #word-document-page,
+  body.printing-engine-docs #dedicated-print-container,
+  body.printing-engine-docs .backstage-left-nav,
+  body.printing-engine-docs .backstage-left-nav *,
+  body.printing-engine-docs .engine-no-print,
+  body.printing-engine-docs .engine-no-print * {
+    display: none !important;
+    visibility: hidden !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    max-height: 0 !important;
+    width: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+  }
+
+  body.printing-engine-docs #word-file-backstage,
+  body.printing-engine-docs .backstage-root {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    visibility: visible !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  body.printing-engine-docs #word-file-backstage > .flex-1,
+  body.printing-engine-docs #word-file-backstage .h-full,
+  body.printing-engine-docs #word-file-backstage .overflow-hidden,
+  body.printing-engine-docs #word-file-backstage .overflow-y-auto,
+  body.printing-engine-docs #word-file-backstage .overflow-x-auto,
+  body.printing-engine-docs #word-file-backstage [class*="max-h-"] {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  body.printing-engine-docs #word-file-backstage > .flex-1,
+  body.printing-engine-docs #word-file-backstage .h-full {
+    display: block !important;
+  }
+
+  body.printing-engine-docs #word-file-backstage pre,
+  body.printing-engine-docs #word-file-backstage code {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow: visible !important;
+  }
+
+  body.printing-engine-docs #word-file-backstage .rounded-xl,
+  body.printing-engine-docs #word-file-backstage .rounded-lg {
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
   /* 7. Orphan & Widow Prevention for tables, headings, and images */
   h1, h2, h3, h4, h5, h6 {
     page-break-after: avoid !important;
@@ -1038,176 +1152,177 @@ body.table-dragging * {
 }
 
 /* ==========================================================================
-   4 Real Dark / Light / Sepia Themes Support (Photos 1, 2, 3, 4)
+   4 Real Dark / Light / Sepia Themes Support (Screen-only so printing stays crisp white paper)
    ========================================================================== */
+@media screen {
+  /* Full Dark Mode document typography & contrast (Photo 2) */
+  .dark-page .ProseMirror,
+  .theme-fullDark .dark-page .ProseMirror {
+    color: #f3f4f6 !important;
+  }
 
-/* Full Dark Mode document typography & contrast (Photo 2) */
-.dark-page .ProseMirror,
-.theme-fullDark .dark-page .ProseMirror {
-  color: #f3f4f6 !important;
-}
+  .dark-page .ProseMirror h1,
+  .dark-page .ProseMirror h2,
+  .dark-page .ProseMirror h3,
+  .dark-page .ProseMirror h4,
+  .dark-page .ProseMirror h5,
+  .dark-page .ProseMirror h6,
+  .dark-page .ProseMirror strong,
+  .dark-page .ProseMirror b {
+    color: #ffffff !important;
+  }
 
-.dark-page .ProseMirror h1,
-.dark-page .ProseMirror h2,
-.dark-page .ProseMirror h3,
-.dark-page .ProseMirror h4,
-.dark-page .ProseMirror h5,
-.dark-page .ProseMirror h6,
-.dark-page .ProseMirror strong,
-.dark-page .ProseMirror b {
-  color: #ffffff !important;
-}
+  .dark-page .ProseMirror table {
+    border-color: #4b5563 !important;
+  }
 
-.dark-page .ProseMirror table {
-  border-color: #4b5563 !important;
-}
+  .dark-page .ProseMirror th {
+    background-color: #374151 !important;
+    color: #f9fafb !important;
+    border-color: #4b5563 !important;
+  }
 
-.dark-page .ProseMirror th {
-  background-color: #374151 !important;
-  color: #f9fafb !important;
-  border-color: #4b5563 !important;
-}
+  .dark-page .ProseMirror td {
+    border-color: #4b5563 !important;
+    color: #f3f4f6 !important;
+  }
 
-.dark-page .ProseMirror td {
-  border-color: #4b5563 !important;
-  color: #f3f4f6 !important;
-}
+  .dark-page .ProseMirror blockquote {
+    border-left-color: #3b82f6 !important;
+    color: #d1d5db !important;
+  }
 
-.dark-page .ProseMirror blockquote {
-  border-left-color: #3b82f6 !important;
-  color: #d1d5db !important;
-}
+  .dark-page .ProseMirror hr {
+    border-color: #4b5563 !important;
+  }
 
-.dark-page .ProseMirror hr {
-  border-color: #4b5563 !important;
-}
+  /* Universal Dark Mode Template Compatibility: ensures all templates adapt seamlessly */
+  .dark-page .ProseMirror [style*="color: #0f172a"],
+  .dark-page .ProseMirror [style*="color: #1e293b"],
+  .dark-page .ProseMirror [style*="color: #334155"],
+  .dark-page .ProseMirror [style*="color: #475569"],
+  .dark-page .ProseMirror [style*="color: #1f2937"],
+  .dark-page .ProseMirror [style*="color: #111827"],
+  .dark-page .ProseMirror [style*="color: #4c0519"],
+  .dark-page .ProseMirror [style*="color: #064e3b"],
+  .dark-page .ProseMirror [style*="color: #451a03"],
+  .dark-page .ProseMirror [style*="color: #2c231c"] {
+    color: #f1f5f9 !important;
+  }
 
-/* Universal Dark Mode Template Compatibility: ensures all templates adapt seamlessly */
-.dark-page .ProseMirror [style*="color: #0f172a"],
-.dark-page .ProseMirror [style*="color: #1e293b"],
-.dark-page .ProseMirror [style*="color: #334155"],
-.dark-page .ProseMirror [style*="color: #475569"],
-.dark-page .ProseMirror [style*="color: #1f2937"],
-.dark-page .ProseMirror [style*="color: #111827"],
-.dark-page .ProseMirror [style*="color: #4c0519"],
-.dark-page .ProseMirror [style*="color: #064e3b"],
-.dark-page .ProseMirror [style*="color: #451a03"],
-.dark-page .ProseMirror [style*="color: #2c231c"] {
-  color: #f1f5f9 !important;
-}
+  .dark-page .ProseMirror [style*="color: #64748b"],
+  .dark-page .ProseMirror [style*="color: #4b5563"],
+  .dark-page .ProseMirror [style*="color: #78350f"],
+  .dark-page .ProseMirror [style*="color: #047857"],
+  .dark-page .ProseMirror [style*="color: #881337"],
+  .dark-page .ProseMirror [style*="color: #8b5cf6"] {
+    color: #94a3b8 !important;
+  }
 
-.dark-page .ProseMirror [style*="color: #64748b"],
-.dark-page .ProseMirror [style*="color: #4b5563"],
-.dark-page .ProseMirror [style*="color: #78350f"],
-.dark-page .ProseMirror [style*="color: #047857"],
-.dark-page .ProseMirror [style*="color: #881337"],
-.dark-page .ProseMirror [style*="color: #8b5cf6"] {
-  color: #94a3b8 !important;
-}
+  .dark-page .ProseMirror [style*="background-color: #f1f5f9"],
+  .dark-page .ProseMirror [style*="background-color: #f8fafc"],
+  .dark-page .ProseMirror [style*="background-color: #f9fafb"],
+  .dark-page .ProseMirror [style*="background-color: #ffffff"],
+  .dark-page .ProseMirror [style*="background-color: #fff1f2"],
+  .dark-page .ProseMirror [style*="background-color: #fbf0d9"],
+  .dark-page .ProseMirror [style*="background-color: #f0fdf4"],
+  .dark-page .ProseMirror [style*="background-color: #faf5ff"],
+  .dark-page .ProseMirror [style*="background-color: #f0f9ff"],
+  .dark-page .ProseMirror [style*="background-color: #f3e8ff"],
+  .dark-page .ProseMirror [style*="background-color: #dbeafe"] {
+    background-color: #1e293b !important;
+  }
 
-.dark-page .ProseMirror [style*="background-color: #f1f5f9"],
-.dark-page .ProseMirror [style*="background-color: #f8fafc"],
-.dark-page .ProseMirror [style*="background-color: #f9fafb"],
-.dark-page .ProseMirror [style*="background-color: #ffffff"],
-.dark-page .ProseMirror [style*="background-color: #fff1f2"],
-.dark-page .ProseMirror [style*="background-color: #fbf0d9"],
-.dark-page .ProseMirror [style*="background-color: #f0fdf4"],
-.dark-page .ProseMirror [style*="background-color: #faf5ff"],
-.dark-page .ProseMirror [style*="background-color: #f0f9ff"],
-.dark-page .ProseMirror [style*="background-color: #f3e8ff"],
-.dark-page .ProseMirror [style*="background-color: #dbeafe"] {
-  background-color: #1e293b !important;
-}
+  .dark-page .ProseMirror [style*="border-color: #cbd5e1"],
+  .dark-page .ProseMirror [style*="border-color: #e2e8f0"],
+  .dark-page .ProseMirror [style*="border-color: #d1d5db"],
+  .dark-page .ProseMirror [style*="border-color: #fecdd3"],
+  .dark-page .ProseMirror [style*="border-color: #d8b4fe"],
+  .dark-page .ProseMirror [style*="border-color: #bbf7d0"] {
+    border-color: #374151 !important;
+  }
 
-.dark-page .ProseMirror [style*="border-color: #cbd5e1"],
-.dark-page .ProseMirror [style*="border-color: #e2e8f0"],
-.dark-page .ProseMirror [style*="border-color: #d1d5db"],
-.dark-page .ProseMirror [style*="border-color: #fecdd3"],
-.dark-page .ProseMirror [style*="border-color: #d8b4fe"],
-.dark-page .ProseMirror [style*="border-color: #bbf7d0"] {
-  border-color: #374151 !important;
-}
+  .dark-page .ProseMirror pre,
+  .dark-page .ProseMirror code {
+    background-color: #18181b !important;
+    color: #34d399 !important;
+    border-color: #27272a !important;
+  }
 
-.dark-page .ProseMirror pre,
-.dark-page .ProseMirror code {
-  background-color: #18181b !important;
-  color: #34d399 !important;
-  border-color: #27272a !important;
-}
+  /* Universal Light Mode Template Compatibility: ensures dark templates adapt to light canvas */
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #cbd5e1"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #d4d4d8"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #e4e4e7"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #e7e5e4"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #f8fafc"] {
+    color: #1e293b !important;
+  }
 
-/* Universal Light Mode Template Compatibility: ensures dark templates adapt to light canvas */
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #cbd5e1"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #d4d4d8"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #e4e4e7"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #e7e5e4"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #f8fafc"] {
-  color: #1e293b !important;
-}
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #94a3b8"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #a1a1aa"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #a8a29e"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="color: #71717a"] {
+    color: #64748b !important;
+  }
 
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #94a3b8"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #a1a1aa"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #a8a29e"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="color: #71717a"] {
-  color: #64748b !important;
-}
+  #word-document-page:not(.dark-page) .ProseMirror [style*="background-color: #18181b"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="background-color: #1e293b"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="background-color: #27272a"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="background-color: #09090b"] {
+    background-color: #f1f5f9 !important;
+  }
 
-#word-document-page:not(.dark-page) .ProseMirror [style*="background-color: #18181b"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="background-color: #1e293b"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="background-color: #27272a"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="background-color: #09090b"] {
-  background-color: #f1f5f9 !important;
-}
+  #word-document-page:not(.dark-page) .ProseMirror [style*="border-color: #27272a"],
+  #word-document-page:not(.dark-page) .ProseMirror [style*="border-color: #3f3f46"] {
+    border-color: #e2e8f0 !important;
+  }
 
-#word-document-page:not(.dark-page) .ProseMirror [style*="border-color: #27272a"],
-#word-document-page:not(.dark-page) .ProseMirror [style*="border-color: #3f3f46"] {
-  border-color: #e2e8f0 !important;
-}
+  /* Sepia Warm Eye Comfort Mode typography & contrast (Photo 4) */
+  .sepia-page .ProseMirror,
+  .theme-sepia .sepia-page .ProseMirror {
+    color: #2c231c !important;
+  }
 
-/* Sepia Warm Eye Comfort Mode typography & contrast (Photo 4) */
-.sepia-page .ProseMirror,
-.theme-sepia .sepia-page .ProseMirror {
-  color: #2c231c !important;
-}
+  .sepia-page .ProseMirror h1,
+  .sepia-page .ProseMirror h2,
+  .sepia-page .ProseMirror h3,
+  .sepia-page .ProseMirror h4,
+  .sepia-page .ProseMirror h5,
+  .sepia-page .ProseMirror h6,
+  .sepia-page .ProseMirror strong,
+  .sepia-page .ProseMirror b {
+    color: #1a140f !important;
+  }
 
-.sepia-page .ProseMirror h1,
-.sepia-page .ProseMirror h2,
-.sepia-page .ProseMirror h3,
-.sepia-page .ProseMirror h4,
-.sepia-page .ProseMirror h5,
-.sepia-page .ProseMirror h6,
-.sepia-page .ProseMirror strong,
-.sepia-page .ProseMirror b {
-  color: #1a140f !important;
-}
+  .sepia-page .ProseMirror table {
+    border-color: #c9bea8 !important;
+  }
 
-.sepia-page .ProseMirror table {
-  border-color: #c9bea8 !important;
-}
+  .sepia-page .ProseMirror th {
+    background-color: #eee4d1 !important;
+    color: #2b2118 !important;
+    border-color: #c9bea8 !important;
+  }
 
-.sepia-page .ProseMirror th {
-  background-color: #eee4d1 !important;
-  color: #2b2118 !important;
-  border-color: #c9bea8 !important;
-}
+  .sepia-page .ProseMirror td {
+    border-color: #d8cdba !important;
+    color: #2c231c !important;
+  }
 
-.sepia-page .ProseMirror td {
-  border-color: #d8cdba !important;
-  color: #2c231c !important;
-}
+  .sepia-page .ProseMirror blockquote {
+    border-left-color: #a07a4a !important;
+    background-color: #f4ece0 !important;
+    color: #463729 !important;
+  }
 
-.sepia-page .ProseMirror blockquote {
-  border-left-color: #a07a4a !important;
-  background-color: #f4ece0 !important;
-  color: #463729 !important;
-}
+  .sepia-page .ProseMirror hr {
+    border-color: #d4c8b3 !important;
+  }
 
-.sepia-page .ProseMirror hr {
-  border-color: #d4c8b3 !important;
-}
-
-/* Canvas Dark: Crisp white document page with standard dark text (Photo 3) */
-.theme-canvasDark #word-document-page:not(.dark-page) .ProseMirror {
-  color: #1f2937 !important;
+  /* Canvas Dark: Crisp white document page with standard dark text (Photo 3) */
+  .theme-canvasDark #word-document-page:not(.dark-page) .ProseMirror {
+    color: #1f2937 !important;
+  }
 }
 
 /* ==========================================================================
@@ -1563,6 +1678,25 @@ div[data-type="math-block"] {
   break-after: avoid;
   page-break-after: avoid;
 }
+
+/* Spell Check v2 Inline Wavy Underlines (Non-destructive ProseMirror Decorations) */
+.ProseMirror .nedit-spell-error {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #e11d48;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+  text-decoration-skip-ink: none;
+  cursor: pointer;
+}
+
+@media print {
+  .ProseMirror .nedit-spell-error,
+  .ProseMirror .nedit-spell-error-local {
+    text-decoration: none !important;
+  }
+}
+
 
 
 

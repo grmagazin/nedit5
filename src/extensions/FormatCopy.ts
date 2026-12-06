@@ -282,20 +282,38 @@ export const FormatCopy = Extension.create<any, FormatCopyStorage>({
 
   addProseMirrorPlugins() {
     const pluginKey = new PluginKey('formatCopyPlugin');
+    let applyTimer: ReturnType<typeof setTimeout> | null = null;
+    const editorRef = this.editor;
+    const storageRef = this.storage;
+
     return [
       new Plugin({
         key: pluginKey,
+        view() {
+          return {
+            destroy() {
+              if (applyTimer) {
+                clearTimeout(applyTimer);
+                applyTimer = null;
+              }
+            },
+          };
+        },
         props: {
           handleDOMEvents: {
             mouseup: (view) => {
-              if (!this.storage.active || !this.storage.format) {
+              if (!storageRef.active || !storageRef.format) {
                 return false;
               }
+              if (applyTimer) {
+                clearTimeout(applyTimer);
+              }
               // Allow browser selection to complete
-              setTimeout(() => {
-                if (!this.storage.active || !this.storage.format) return;
+              applyTimer = setTimeout(() => {
+                applyTimer = null;
+                if ((editorRef as any)?.isDestroyed || !storageRef.active || !storageRef.format) return;
                 const sel = view.state.selection;
-                this.editor.commands.pasteFormat({ from: sel.from, to: sel.to });
+                editorRef.commands.pasteFormat({ from: sel.from, to: sel.to });
               }, 15);
               return false;
             },

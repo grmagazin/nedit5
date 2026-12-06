@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings, DocumentStats, PageSize, PageOrientation, PageMargin } from '../types';
 import {
@@ -11,20 +11,38 @@ import {
   Copy,
   Check,
   X,
-  ExternalLink,
+  Upload,
   ShieldCheck,
   Eye,
   Sliders,
-  Layers,
   Cpu,
   BookOpen,
-  Maximize2,
-  RotateCw,
-  FileCode,
-  HardDrive,
 } from 'lucide-react';
 import { calculateDocumentPages, PAGE_HEIGHT_LOOKUP, PAGE_WIDTH_LOOKUP } from '../utils/pageCalculator';
-import { executePrintToPdf, injectPdfPrintStyles, SAMPLE_PDF_DOCUMENT } from '../utils/pdfPrintEngine';
+import {
+  executePrintToPdf,
+  getPageSizeCssRule,
+  injectPdfPrintStyles,
+  PdfInspectionResult,
+  SAMPLE_PDF_DOCUMENT,
+} from '../utils/pdfPrintEngine';
+import { sanitizeImportedHtml, truncateHtmlSafely } from '../utils/htmlSanitizer';
+import { printEngineDocumentation } from '../utils/printEngineDocs';
+
+const PAPER_DIMENSION_LABELS: Record<PageSize, string> = {
+  a4: '210 × 297 mm',
+  letter: '8.5 × 11 in',
+  legal: '8.5 × 14 in',
+  a3: '297 × 420 mm',
+  a5: '148 × 210 mm',
+  executive: '7.25 × 10.5 in',
+  tabloid: '11 × 17 in',
+  b5: '176 × 250 mm',
+  a6: '105 × 148 mm',
+  folio: '8.5 × 13 in',
+  statement: '5.5 × 8.5 in',
+  ledger: '17 × 11 in',
+};
 
 interface PdfEngineBackstageSectionProps {
   editor: Editor | null;
@@ -40,10 +58,8 @@ type SubTab = 'inspector' | 'geometry' | 'rules' | 'architecture';
 export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps> = ({
   editor,
   settings,
-  stats,
   onClose,
   onUpdateSettings,
-  onPrint,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<SubTab>('inspector');
   const [customFilename, setCustomFilename] = useState<string>(
@@ -53,6 +69,7 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedCss, setCopiedCss] = useState<boolean>(false);
+  const [pdfScanResult, setPdfScanResult] = useState<PdfInspectionResult | null>(null);
 
   // Print-specific options state
   const [printPaperSize, setPrintPaperSize] = useState<PageSize>(settings.pageSize || 'a4');
@@ -62,9 +79,22 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
   const [highContrast, setHighContrast] = useState<boolean>(false);
   const [previewScale, setPreviewScale] = useState<number>(0.75);
 
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      if (scanTimerRef.current) clearTimeout(scanTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const notify = (msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 4000);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => setStatusMessage(null), 4000);
   };
 
   // Calculate estimated page breakdown
@@ -91,7 +121,8 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
     setIsProcessing(true);
     notify('Scanning document geometry, table overflows, and print page breaks...');
 
-    setTimeout(() => {
+    if (scanTimerRef.current) clearTimeout(scanTimerRef.current);
+    scanTimerRef.current = setTimeout(() => {
       // Inject print stylesheet ahead of time
       injectPdfPrintStyles({
         pageSize: printPaperSize,
@@ -164,16 +195,64 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
     }
   };
 
+  const handleInspectPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsProcessing(true);
+    setErrorMessage(null);
+    try {
+      const { importPdfFile } = await import('../utils/pdfImportEngine');
+      const scan = await importPdfFile(file);
+      setPdfScanResult(scan);
+      if (!scan.isValidPdf) {
+        setErrorMessage(`"${file.name}" does not contain a valid %PDF header.`);
+      } else {
+        notify(
+          `Extracted "${file.name}" (PDF ${scan.pdfVersion}, ${scan.pageCount} ${
+            scan.pageCount === 1 ? 'page' : 'pages'
+          }${scan.extractedText ? `, ${scan.extractedText.split(/\s+/).length} words` : ''}).`
+        );
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Failed to inspect PDF file.');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleImportPdfScanToEditor = () => {
+    if (!editor || !pdfScanResult) return;
+    editor.commands.setContent(sanitizeImportedHtml(pdfScanResult.extractedHtml));
+    if (onUpdateSettings) {
+      onUpdateSettings({
+        title: pdfScanResult.title || pdfScanResult.fileName.replace(/\.[^/.]+$/, ''),
+        ...(pdfScanResult.author ? { author: pdfScanResult.author } : {}),
+      });
+    }
+    notify(`Imported scanned PDF content from "${pdfScanResult.fileName}" into editor!`);
+    onClose();
+  };
+
   // Copy CSS print rules
   const handleCopyCss = () => {
+    const pageRule = getPageSizeCssRule(printPaperSize, printOrientation);
+    const marginRule =
+      printMargins === 'narrow'
+        ? '12.7mm'
+        : printMargins === 'moderate'
+        ? '25.4mm 19.05mm'
+        : printMargins === 'wide'
+        ? '25.4mm 50.8mm'
+        : '25.4mm';
     const cssRules = `@media print {
   @page {
-    size: ${printPaperSize.toUpperCase()} ${printOrientation};
-    margin: ${printMargins === 'narrow' ? '12.7mm' : printMargins === 'wide' ? '38mm' : '25.4mm'};
+    size: ${pageRule};
+    margin: ${marginRule};
   }
   * {
-    -webkit-print-color-adjust: ${printBackgrounds ? 'exact' : 'initial'} !important;
-    print-color-adjust: ${printBackgrounds ? 'exact' : 'initial'} !important;
+    -webkit-print-color-adjust: ${printBackgrounds && !highContrast ? 'exact' : 'initial'} !important;
+    print-color-adjust: ${printBackgrounds && !highContrast ? 'exact' : 'initial'} !important;
   }
   table, figure, img, pre {
     break-inside: avoid !important;
@@ -186,7 +265,8 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
 }`;
     navigator.clipboard.writeText(cssRules);
     setCopiedCss(true);
-    setTimeout(() => setCopiedCss(false), 2500);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedCss(false), 2500);
   };
 
   // Dimensions for live page preview
@@ -224,8 +304,16 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
             </div>
           </div>
 
-          {/* Header Right Actions (Single close button matching json, docx, html, odf, md) */}
-          <div className="flex items-center space-x-2">
+          {/* Header Right Actions */}
+          <div className="flex items-center space-x-2 engine-no-print">
+            <button
+              onClick={() => printEngineDocumentation('PDF Export & Print Engine Documentation')}
+              className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-[#dc2626] border border-red-200 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
+              title="Print PDF Engine Documentation"
+            >
+              <Printer size={14} />
+              <span>Print Docs</span>
+            </button>
             <button
               onClick={onClose}
               className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-lg transition-colors cursor-pointer ml-1"
@@ -376,11 +464,90 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                   <span>Save / Export to PDF (window.print)</span>
                 </button>
 
+                {/* 4. Smart Scan & Inspect Local PDF */}
+                <label
+                  className="px-4 py-2.5 bg-white hover:bg-red-50/60 border border-red-200 text-[#b91c1c] rounded-lg text-xs font-semibold flex items-center space-x-2 shadow-2xs transition-colors cursor-pointer"
+                  title="Lazy-load PDF importer to extract text, headings, pages, and metadata from a local .pdf file"
+                >
+                  <Upload size={14} />
+                  <span>Scan / Import .pdf</span>
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    onChange={handleInspectPdfUpload}
+                    className="hidden"
+                  />
+                </label>
+
                 <span className="text-[11px] text-neutral-400 italic">
                   or try sample documents from the menu below
                 </span>
               </div>
             </div>
+
+            {pdfScanResult && (
+              <div className="bg-white border border-red-200 rounded-xl p-5 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+                  <div className="flex items-center space-x-2">
+                    <FileText size={16} className="text-[#dc2626]" />
+                    <span className="text-sm font-bold text-neutral-900">
+                      PDF Smart Scan: {pdfScanResult.fileName}
+                    </span>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200">
+                      PDF {pdfScanResult.pdfVersion} &bull; {pdfScanResult.pageCount}{' '}
+                      {pdfScanResult.pageCount === 1 ? 'page' : 'pages'}
+                    </span>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={handleImportPdfScanToEditor}
+                      className="px-3 py-1.5 bg-[#dc2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold cursor-pointer"
+                    >
+                      Import Scanned Content to Editor
+                    </button>
+                    <button
+                      onClick={() => setPdfScanResult(null)}
+                      className="p-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                      title="Dismiss scan result"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200">
+                    <span className="text-[10px] uppercase text-neutral-500 block">Title</span>
+                    <span className="font-semibold text-neutral-800 truncate block">
+                      {pdfScanResult.title || 'Untitled'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200">
+                    <span className="text-[10px] uppercase text-neutral-500 block">Author</span>
+                    <span className="font-semibold text-neutral-800 truncate block">
+                      {pdfScanResult.author || 'Unspecified'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200">
+                    <span className="text-[10px] uppercase text-neutral-500 block">Producer</span>
+                    <span className="font-semibold text-neutral-800 truncate block">
+                      {pdfScanResult.producer || pdfScanResult.creator || 'Standard PDF'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200">
+                    <span className="text-[10px] uppercase text-neutral-500 block">Size</span>
+                    <span className="font-semibold text-neutral-800 block">
+                      {(pdfScanResult.fileSizeBytes / 1024).toFixed(1)} KB
+                    </span>
+                  </div>
+                </div>
+                {pdfScanResult.extractedText && (
+                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200 text-xs text-neutral-700 max-h-24 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                    {pdfScanResult.extractedText.slice(0, 500)}
+                    {pdfScanResult.extractedText.length > 500 ? '…' : ''}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Metrics Cards (5 in a row) */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3.5">
@@ -402,7 +569,7 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                   {printPaperSize}
                 </span>
                 <span className="text-[11px] text-neutral-500">
-                  {printPaperSize === 'a4' ? '210 × 297 mm' : '8.5 × 11 in'}
+                  {PAPER_DIMENSION_LABELS[printPaperSize] || '8.5 × 11 in'}
                 </span>
               </div>
 
@@ -414,7 +581,13 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                   {printMargins}
                 </span>
                 <span className="text-[11px] text-neutral-500">
-                  {printMargins === 'narrow' ? '12.7 mm' : '25.4 mm (1")'}
+                  {printMargins === 'narrow'
+                    ? '12.7 mm (0.5")'
+                    : printMargins === 'moderate'
+                    ? '25.4 / 19.05 mm'
+                    : printMargins === 'wide'
+                    ? '25.4 / 50.8 mm'
+                    : '25.4 mm (1")'}
                 </span>
               </div>
 
@@ -646,7 +819,10 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                         {editor ? (
                           <div
                             dangerouslySetInnerHTML={{
-                              __html: editor.getHTML().slice(0, 1800),
+                              __html: truncateHtmlSafely(
+                                sanitizeImportedHtml(editor.getHTML()),
+                                4000
+                              ),
                             }}
                             className="ProseMirror pointer-events-none prose prose-sm max-w-none"
                           />
@@ -793,14 +969,22 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                 <pre>{`@media print {
   /* Dynamic Page Dimensions & Margin Rules */
   @page {
-    size: ${printPaperSize.toUpperCase()} ${printOrientation};
-    margin: ${printMargins === 'narrow' ? '12.7mm' : printMargins === 'wide' ? '38mm' : '25.4mm'};
+    size: ${getPageSizeCssRule(printPaperSize, printOrientation)};
+    margin: ${
+      printMargins === 'narrow'
+        ? '12.7mm'
+        : printMargins === 'moderate'
+        ? '25.4mm 19.05mm'
+        : printMargins === 'wide'
+        ? '25.4mm 50.8mm'
+        : '25.4mm'
+    };
   }
 
   /* Force exact color and background rendering */
   * {
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: ${printBackgrounds && !highContrast ? 'exact' : 'initial'} !important;
+    print-color-adjust: ${printBackgrounds && !highContrast ? 'exact' : 'initial'} !important;
   }
 
   /* Prevent mid-row table truncation */

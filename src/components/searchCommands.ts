@@ -2,6 +2,7 @@ import { Editor } from '@tiptap/react';
 import { DocumentSettings, PageMargin, PageOrientation, PageSize, ThemeMode } from '../types';
 import { BackstageTab } from './FileBackstage';
 import { cleanAllSpacing } from '../utils/spacingUtils';
+import { openExternalUrlSafe } from '../utils/externalLink';
 
 export interface CommandContext {
   editor: Editor | null;
@@ -631,7 +632,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['dark', 'full dark', 'night mode', 'dark mode', 'black', 'dark theme'],
     iconType: 'moon',
     action: ({ onUpdateSettings, notify }) => {
-      onUpdateSettings({ themeMode: 'fullDark', isDarkMode: true });
+      onUpdateSettings({ themeMode: 'fullDark', isDarkMode: true, pageColor: '#282828' });
       notify?.('Switched to Full Dark Mode');
     },
   },
@@ -643,7 +644,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['canvas dark', 'dark canvas', 'hybrid dark', 'slate', 'white paper'],
     iconType: 'moon',
     action: ({ onUpdateSettings, notify }) => {
-      onUpdateSettings({ themeMode: 'canvasDark', isDarkMode: true });
+      onUpdateSettings({ themeMode: 'canvasDark', isDarkMode: true, pageColor: '#ffffff' });
       notify?.('Switched to Canvas Dark Mode');
     },
   },
@@ -655,7 +656,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['light', 'light mode', 'day mode', 'bright', 'white theme', 'office blue'],
     iconType: 'sun',
     action: ({ onUpdateSettings, notify }) => {
-      onUpdateSettings({ themeMode: 'light', isDarkMode: false });
+      onUpdateSettings({ themeMode: 'light', isDarkMode: false, pageColor: '#ffffff' });
       notify?.('Switched to Light Mode');
     },
   },
@@ -667,7 +668,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['sepia', 'eye comfort', 'warm', 'reading mode', 'parchment', 'amber'],
     iconType: 'sun',
     action: ({ onUpdateSettings, notify }) => {
-      onUpdateSettings({ themeMode: 'sepia', isDarkMode: false });
+      onUpdateSettings({ themeMode: 'sepia', isDarkMode: false, pageColor: '#fbf8ee' });
       notify?.('Switched to Sepia Eye Comfort Mode');
     },
   },
@@ -1084,7 +1085,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['ncalc', 'spreadsheet', 'sheet', 'excel', 'calc', 'υπολογιστικά φύλλα'],
     iconType: 'table',
     action: ({ notify }) => {
-      window.open('https://ncalc5.netlify.app/', '_blank', 'noopener,noreferrer');
+      openExternalUrlSafe('https://ncalc5.netlify.app/');
       notify?.('Opening ncalc Spreadsheet in new tab...');
     },
   },
@@ -1096,7 +1097,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['npaint', 'paint', 'photo editor', 'draw', 'drawing', 'επεξεργασία εικόνας'],
     iconType: 'image',
     action: ({ notify }) => {
-      window.open('https://ndraw.base44.app/', '_blank', 'noopener,noreferrer');
+      openExternalUrlSafe('https://ndraw.base44.app/');
       notify?.('Opening npaint Photo Editor in new tab...');
     },
   },
@@ -1108,7 +1109,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['omniai', 'ai', 'web finder', 'search', 'studio', 'gemini', 'assistant', 'τεχνητή νοημοσύνη'],
     iconType: 'wand',
     action: ({ notify }) => {
-      window.open('https://omn.base44.app/', '_blank', 'noopener,noreferrer');
+      openExternalUrlSafe('https://omn.base44.app/');
       notify?.('Opening OmniAi Web finder in new tab...');
     },
   },
@@ -1120,7 +1121,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['pixfind', 'pics finder', 'picture', 'photos', 'images', 'search photos', 'εύρεση φωτογραφιών'],
     iconType: 'image',
     action: ({ notify }) => {
-      window.open('https://photo.zite.so/', '_blank', 'noopener,noreferrer');
+      openExternalUrlSafe('https://photo.zite.so/');
       notify?.('Opening PixFind Pics Finder in new tab...');
     },
   },
@@ -1132,7 +1133,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['slide', 'presentation', 'slideshow', 'powerpoint', 'παρουσίαση'],
     iconType: 'grid',
     action: ({ notify }) => {
-      window.open('https://nsl.base44.app/', '_blank', 'noopener,noreferrer');
+      openExternalUrlSafe('https://nsl.base44.app/');
       notify?.('Opening Slide Presentation in new tab...');
     },
   },
@@ -1144,7 +1145,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['calcfx', 'calculator', 'scientific', 'math', 'calc', 'υπολογιστής', 'κομπιουτεράκι'],
     iconType: 'wand',
     action: ({ notify }) => {
-      window.open('https://calcfx.ai.studio/', '_blank', 'noopener,noreferrer');
+      openExternalUrlSafe('https://calcfx.ai.studio/');
       notify?.('Opening CalcFX Scientific Calculator in new window...');
     },
   },
@@ -1156,7 +1157,7 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['solver', 'math solver', 'equations', 'calculator', 'άλγεβρα', 'επίλυση'],
     iconType: 'wand',
     action: ({ notify }) => {
-      window.open('https://slv.base44.app/', '_blank', 'noopener,noreferrer');
+      openExternalUrlSafe('https://slv.base44.app/');
       notify?.('Opening Math Solver in new tab...');
     },
   },
@@ -1168,8 +1169,20 @@ export const SEARCH_COMMANDS: SearchCommand[] = [
     keywords: ['engine', 'search', 'search engine', 'google', 'αναζήτηση'],
     iconType: 'grid',
     action: ({ notify }) => {
-      window.open('https://engine.zite.so/', '_blank', 'noopener,noreferrer');
+      openExternalUrlSafe('https://engine.zite.so/');
       notify?.('Opening Search Engine in new tab...');
+    },
+  },
+  {
+    id: 'tool-plugin-nspell',
+    label: 'nspell (Paraphraser)',
+    description: '1M words spell checker and Paraphraser (https://nspell.zite.so/)',
+    category: 'Review & AI',
+    keywords: ['nspell', 'paraphraser', 'spell checker', '1m words', 'spelling', 'grammar', 'ορθογραφία'],
+    iconType: 'wand',
+    action: ({ notify }) => {
+      openExternalUrlSafe('https://nspell.zite.so/');
+      notify?.('Opening nspell (1M words spell checker and Paraphraser) in new tab...');
     },
   },
   {

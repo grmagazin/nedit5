@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Editor } from '@tiptap/react';
 import {
   Link2,
@@ -168,6 +168,16 @@ export const HyperLinkSidebar: React.FC<HyperLinkSidebarProps> = ({
     checkClip();
   }, [linkUrl, displayText]);
 
+  const applyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (applyTimerRef.current) clearTimeout(applyTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   // Apply or update link in editor
   const handleApplyLink = () => {
     if (!editor) return;
@@ -176,7 +186,8 @@ export const HyperLinkSidebar: React.FC<HyperLinkSidebarProps> = ({
     if (!trimmedUrl) {
       editor.chain().focus().extendMarkRange('link').unsetLink().run();
       setApplyFeedback(true);
-      setTimeout(() => setApplyFeedback(false), 2000);
+      if (applyTimerRef.current) clearTimeout(applyTimerRef.current);
+      applyTimerRef.current = setTimeout(() => setApplyFeedback(false), 2000);
       return;
     }
 
@@ -197,7 +208,8 @@ export const HyperLinkSidebar: React.FC<HyperLinkSidebarProps> = ({
         .setLink({ href: finalUrl, target, rel })
         .run();
       setApplyFeedback(true);
-      setTimeout(() => setApplyFeedback(false), 2000);
+      if (applyTimerRef.current) clearTimeout(applyTimerRef.current);
+      applyTimerRef.current = setTimeout(() => setApplyFeedback(false), 2000);
       return;
     }
 
@@ -259,7 +271,8 @@ export const HyperLinkSidebar: React.FC<HyperLinkSidebarProps> = ({
     }
 
     setApplyFeedback(true);
-    setTimeout(() => setApplyFeedback(false), 2000);
+    if (applyTimerRef.current) clearTimeout(applyTimerRef.current);
+    applyTimerRef.current = setTimeout(() => setApplyFeedback(false), 2000);
   };
 
   // Remove Link button
@@ -294,7 +307,8 @@ export const HyperLinkSidebar: React.FC<HyperLinkSidebarProps> = ({
     try {
       navigator.clipboard.writeText(linkUrl);
       setCopyFeedback(true);
-      setTimeout(() => setCopyFeedback(false), 2200);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopyFeedback(false), 2200);
     } catch {
       // fallback
     }

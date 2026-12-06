@@ -374,16 +374,30 @@ export const FxWizardSidebar: React.FC<FxWizardSidebarProps> = ({
     }
   }, [initialLatex, isBlockDefault]);
 
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (selectTimerRef.current) clearTimeout(selectTimerRef.current);
+    };
+  }, []);
+
   // Auto focus textarea when tab changes
   useEffect(() => {
     if (activeTab !== 'library') {
-      setTimeout(() => textareaRef.current?.focus(), 50);
+      const t = setTimeout(() => textareaRef.current?.focus(), 50);
+      return () => clearTimeout(t);
     }
   }, [activeTab]);
 
   const showNotification = (msg: string) => {
     setStatusNotice(msg);
-    setTimeout(() => setStatusNotice(null), 2500);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setStatusNotice(null), 2500);
   };
 
   // LaTeX Convert action: converts selected text from document into LaTeX and fills the textbox
@@ -397,7 +411,8 @@ export const FxWizardSidebar: React.FC<FxWizardSidebarProps> = ({
     const converted = convertToLatex(rawText);
     setFormulaLatex(converted);
     showNotification(`Converted "${rawText.slice(0, 18)}${rawText.length > 18 ? '...' : ''}" to LaTeX`);
-    setTimeout(() => {
+    if (selectTimerRef.current) clearTimeout(selectTimerRef.current);
+    selectTimerRef.current = setTimeout(() => {
       textareaRef.current?.focus();
       textareaRef.current?.select();
     }, 50);
@@ -458,7 +473,8 @@ export const FxWizardSidebar: React.FC<FxWizardSidebarProps> = ({
     try {
       navigator.clipboard.writeText(formulaLatex);
       setCopyFeedback(true);
-      setTimeout(() => setCopyFeedback(false), 2000);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopyFeedback(false), 2000);
     } catch {
       // fallback
     }

@@ -1,17 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Editor } from '@tiptap/react';
 import {
   Sparkles,
   X,
   ExternalLink,
-  ShieldCheck,
   Loader2,
   Copy,
   Check,
   ArrowDownToLine,
   Replace,
   FileText,
+  Key,
+  Trash2,
 } from 'lucide-react';
 import {
   REWRITE_TONES,
@@ -20,6 +21,11 @@ import {
   countWords,
   RewriteResult,
 } from '../../utils/aiRewriteService';
+import {
+  deleteLocalGeminiApiKey,
+  GEMINI_KEY_CHANGED_EVENT,
+  getLocalGeminiApiKey,
+} from '../../utils/localGeminiClient';
 
 export interface AiRewriteModalProps {
   isOpen: boolean;
@@ -43,6 +49,22 @@ export const AiRewriteModal: React.FC<AiRewriteModalProps> = ({
   const [resultMeta, setResultMeta] = useState<RewriteResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [hasLocalKey, setHasLocalKey] = useState<boolean>(() => Boolean(getLocalGeminiApiKey()));
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const sync = () => setHasLocalKey(Boolean(getLocalGeminiApiKey()));
+    sync();
+    window.addEventListener(GEMINI_KEY_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(GEMINI_KEY_CHANGED_EVENT, sync);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -63,7 +85,7 @@ export const AiRewriteModal: React.FC<AiRewriteModalProps> = ({
     setError(null);
 
     try {
-      const apiKey = localStorage.getItem('gemini_api_key') || undefined;
+      const apiKey = getLocalGeminiApiKey() || undefined;
       const result = await generateSafeRewrite(targetText, {
         tone,
         customInstruction: customInstruction.trim() || undefined,
@@ -101,7 +123,8 @@ export const AiRewriteModal: React.FC<AiRewriteModalProps> = ({
     if (!output) return;
     navigator.clipboard.writeText(output);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
   return createPortal(
@@ -162,9 +185,26 @@ export const AiRewriteModal: React.FC<AiRewriteModalProps> = ({
                 </>
               )}
             </div>
-            <span className="text-[10px] text-purple-700 dark:text-purple-300 font-medium">
-              Gemini 3.8 Flash Safe Engine
-            </span>
+            <div className="flex items-center space-x-2">
+              <span className="text-[10px] text-purple-700 dark:text-purple-300 font-medium flex items-center gap-1">
+                <Key size={11} />
+                {hasLocalKey ? 'Gemini 4 Hydrogen (Local Key)' : 'Local Linguistic Engine (Offline)'}
+              </span>
+              {hasLocalKey && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteLocalGeminiApiKey();
+                    setHasLocalKey(false);
+                  }}
+                  title="Delete local API key from this browser"
+                  className="text-[10px] text-red-600 dark:text-red-400 hover:underline flex items-center gap-0.5 cursor-pointer"
+                >
+                  <Trash2 size={10} />
+                  <span>Delete Key</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Objectives Grid */}

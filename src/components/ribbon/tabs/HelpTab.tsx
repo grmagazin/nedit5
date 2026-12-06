@@ -1,18 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Editor } from '@tiptap/react';
-import {
-  Keyboard,
-  BookOpen,
-  Info,
-  Volume2,
-  Play,
-  Pause,
-  Square,
-  Gauge,
-  Languages,
-  Headphones,
-  Sparkles,
-} from 'lucide-react';
+import { RibbonIcon } from '../RibbonIcons';
 import { DocumentSettings } from '../../../types';
 
 const AboutSuiteModal = React.lazy(() => import('../../AboutSuiteModal'));
@@ -69,8 +57,8 @@ export const HelpTab: React.FC<HelpTabProps> = ({
             setSelectedSpeechVoice(defaultVoice.name);
           }
         }
-      } catch (err) {
-        console.warn('Could not load speech voices:', err);
+      } catch {
+        // Speech synthesis voices unavailable
       }
     };
 
@@ -81,6 +69,9 @@ export const HelpTab: React.FC<HelpTabProps> = ({
 
     return () => {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        if (window.speechSynthesis.onvoiceschanged === loadVoices) {
+          window.speechSynthesis.onvoiceschanged = null;
+        }
         window.speechSynthesis.cancel();
       }
     };
@@ -122,10 +113,7 @@ export const HelpTab: React.FC<HelpTabProps> = ({
         }
       };
 
-      utterance.onerror = (e) => {
-        if (e.error !== 'interrupted' && e.error !== 'canceled') {
-          console.warn('Speech error:', e.error);
-        }
+      utterance.onerror = () => {
         setIsSpeaking(false);
         setIsSpeechPaused(false);
         setCurrentSpeechSentence('');
@@ -213,7 +201,7 @@ export const HelpTab: React.FC<HelpTabProps> = ({
             title="View Keyboard Shortcuts (Ctrl+B, Ctrl+I, Ctrl+Z, etc.)"
             className="flex flex-col items-center justify-center px-3 py-1 rounded hover:bg-neutral-100 text-neutral-700 transition-colors cursor-pointer"
           >
-            <Keyboard size={22} className="text-[#185abd] mb-1" />
+            <RibbonIcon name="keyboard" size={22} className="text-[#185abd] mb-1" />
             <span className="text-[11px] leading-tight text-center text-neutral-800">
               Keyboard<br />Shortcuts
             </span>
@@ -225,7 +213,7 @@ export const HelpTab: React.FC<HelpTabProps> = ({
             title="Open Nedit Quick Guide"
             className="flex flex-col items-center justify-center px-3 py-1 rounded hover:bg-neutral-100 text-neutral-700 transition-colors cursor-pointer"
           >
-            <BookOpen size={22} className="text-[#185abd] mb-1" />
+            <RibbonIcon name="book-open" size={22} className="text-[#185abd] mb-1" />
             <span className="text-[11px] leading-tight text-center text-neutral-800">
               Quick<br />Guide
             </span>
@@ -237,7 +225,7 @@ export const HelpTab: React.FC<HelpTabProps> = ({
             title="About Nedit v5.5 & Version Information"
             className="flex flex-col items-center justify-center px-3 py-1 rounded hover:bg-neutral-100 text-neutral-700 transition-colors cursor-pointer"
           >
-            <Info size={22} className="text-[#185abd] mb-1" />
+            <RibbonIcon name="info" size={22} className="text-[#185abd] mb-1" />
             <span className="text-[11px] leading-tight text-center text-neutral-800">
               About<br />Nedit5.5
             </span>
@@ -273,9 +261,10 @@ export const HelpTab: React.FC<HelpTabProps> = ({
             }`}
           >
             {isSpeaking && !isSpeechPaused ? (
-              <Volume2 size={22} className="text-emerald-500 animate-pulse mb-1" />
+              <RibbonIcon name="volume-2" size={22} className="text-emerald-500 animate-pulse mb-1" />
             ) : (
-              <Play
+              <RibbonIcon
+                name="play"
                 size={22}
                 className={`${
                   isDarkUi ? 'text-[#60a5fa] fill-[#60a5fa]' : 'text-[#185abd] fill-[#185abd]'
@@ -314,7 +303,8 @@ export const HelpTab: React.FC<HelpTabProps> = ({
                     : 'bg-white border-neutral-300 hover:bg-neutral-100 text-neutral-700 disabled:opacity-40 disabled:cursor-not-allowed'
                 }`}
               >
-                <Pause
+                <RibbonIcon
+                  name="pause"
                   size={13}
                   className={
                     isSpeechPaused
@@ -338,13 +328,14 @@ export const HelpTab: React.FC<HelpTabProps> = ({
                     : 'bg-white border-neutral-300 hover:bg-rose-50 text-neutral-700 hover:text-rose-700 disabled:opacity-40 disabled:cursor-not-allowed'
                 }`}
               >
-                <Square size={11} className="fill-rose-600 text-rose-600" />
+                <RibbonIcon name="square" size={11} className="fill-rose-600 text-rose-600" />
                 <span>Stop</span>
               </button>
 
               {/* Speed Dropdown */}
               <div className="flex items-center space-x-1 pl-1">
-                <Gauge
+                <RibbonIcon
+                  name="gauge"
                   size={13}
                   className={`shrink-0 ${isDarkUi ? 'text-neutral-400' : 'text-neutral-500'}`}
                 />
@@ -378,7 +369,8 @@ export const HelpTab: React.FC<HelpTabProps> = ({
 
             {/* Bottom Row: System and Browser Voices Dropdown */}
             <div className="flex items-center space-x-1.5">
-              <Languages
+              <RibbonIcon
+                name="languages"
                 size={14}
                 className={`${isDarkUi ? 'text-[#60a5fa]' : 'text-[#185abd]'} shrink-0`}
               />
@@ -423,14 +415,14 @@ export const HelpTab: React.FC<HelpTabProps> = ({
           >
             {isSpeaking ? (
               <div className="flex items-center space-x-1.5 text-emerald-500">
-                <Volume2 size={13} className="animate-bounce shrink-0 text-emerald-500" />
+                <RibbonIcon name="volume-2" size={13} className="animate-bounce shrink-0 text-emerald-500" />
                 <span className="text-[10px] font-semibold truncate">
                   {isSpeechPaused ? 'Paused' : 'Reading aloud...'}
                 </span>
               </div>
             ) : (
               <div className="flex items-center space-x-1 text-neutral-400">
-                <Headphones size={13} className="shrink-0" />
+                <RibbonIcon name="headphones" size={13} className="shrink-0" />
                 <span className="text-[10px] font-medium">Speech Ready</span>
               </div>
             )}
@@ -468,7 +460,7 @@ export const HelpTab: React.FC<HelpTabProps> = ({
               : 'hover:bg-purple-50/70 text-[#6d28d9]'
           }`}
         >
-          <Sparkles size={22} className="text-[#7c3aed] fill-purple-100 mb-1" />
+          <RibbonIcon name="sparkles" size={22} className="text-[#7c3aed] fill-purple-100 mb-1" />
           <span className="text-[11px] leading-tight text-center font-semibold text-[#6d28d9]">
             AI<br />Assistant
           </span>

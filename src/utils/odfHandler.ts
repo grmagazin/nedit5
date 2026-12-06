@@ -1,4 +1,10 @@
 import JSZip from 'jszip';
+import {
+  base64ToUint8Array,
+  uint8ArrayToBase64,
+  sanitizeImportedHtml,
+  sanitizeUrl,
+} from './htmlSanitizer';
 
 export interface OdfEntry {
   name: string;
@@ -64,25 +70,7 @@ export interface OdfCachedMeta {
 }
 
 const LOCAL_STORAGE_ODF_CACHE = 'office_web_odf_cache';
-const LOCAL_STORAGE_ODF_SNAPSHOTS = 'word_doc_odf_snapshots';
 
-/**
- * Base64 string to Uint8Array
- */
-function base64ToUint8Array(base64Str: string): Uint8Array {
-  const pureBase64 = base64Str.includes(',') ? base64Str.split(',')[1] : base64Str;
-  const binaryStr = atob(pureBase64);
-  const len = binaryStr.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryStr.charCodeAt(i);
-  }
-  return bytes;
-}
-
-/**
- * Detect image MIME type from base64 or file extension
- */
 function detectMimeType(src: string): string {
   if (src.startsWith('data:')) {
     const match = src.match(/data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64/);
@@ -98,19 +86,20 @@ function detectMimeType(src: string): string {
 
 function getExtensionForMime(mime: string): string {
   switch (mime) {
-    case 'image/jpeg': return 'jpg';
-    case 'image/gif': return 'gif';
-    case 'image/webp': return 'webp';
-    case 'image/svg+xml': return 'svg';
+    case 'image/jpeg':
+      return 'jpg';
+    case 'image/gif':
+      return 'gif';
+    case 'image/webp':
+      return 'webp';
+    case 'image/svg+xml':
+      return 'svg';
     case 'image/png':
     default:
       return 'png';
   }
 }
 
-/**
- * Escape text for XML
- */
 function escapeXml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -120,9 +109,27 @@ function escapeXml(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
-/**
- * Read image natural dimensions asynchronously from source or HTML element
- */
+function cssColorToHexCss(colorStr?: string | null): string | null {
+  if (!colorStr) return null;
+  const c = colorStr.trim();
+  if (!c || c === 'inherit' || c === 'transparent' || c === 'initial') return null;
+  if (c.startsWith('#')) {
+    if (c.length === 4) {
+      return `#${c[1]}${c[1]}${c[2]}${c[2]}${c[3]}${c[3]}`.toLowerCase();
+    }
+    return c.slice(0, 7).toLowerCase();
+  }
+  const m = c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/i);
+  if (m) {
+    if (m[4] !== undefined && parseFloat(m[4]) === 0) return null;
+    const r = Math.min(255, parseInt(m[1], 10)).toString(16).padStart(2, '0');
+    const g = Math.min(255, parseInt(m[2], 10)).toString(16).padStart(2, '0');
+    const b = Math.min(255, parseInt(m[3], 10)).toString(16).padStart(2, '0');
+    return `#${r}${g}${b}`;
+  }
+  return null;
+}
+
 async function getImageDimensions(
   src: string,
   existingImg?: HTMLImageElement
@@ -131,37 +138,47 @@ async function getImageDimensions(
     return { width: existingImg.naturalWidth, height: existingImg.naturalHeight };
   }
   return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve({ width: 600, height: 400 });
+      }
+    }, 4000);
+
     const imgObj = new Image();
     imgObj.onload = () => {
-      resolve({ width: imgObj.naturalWidth || 600, height: imgObj.naturalHeight || 400 });
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ width: imgObj.naturalWidth || 600, height: imgObj.naturalHeight || 400 });
+      }
     };
     imgObj.onerror = () => {
-      resolve({ width: 600, height: 400 });
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ width: 600, height: 400 });
+      }
     };
     imgObj.src = src;
   });
 }
 
-/**
- * Computes proportional ODF dimensions in cm preserving natural aspect ratio
- */
 function computeOdfImageDimensions(
   naturalWidth: number,
   naturalHeight: number,
   explicitWidth?: number,
   explicitHeight?: number
 ): { widthCm: string; heightCm: string } {
-  let w = explicitWidth || naturalWidth || 600;
-  let h = explicitHeight || naturalHeight || 400;
+  const w = explicitWidth || naturalWidth || 600;
+  const h = explicitHeight || naturalHeight || 400;
+  const aspect =
+    naturalWidth > 0 && naturalHeight > 0 ? naturalWidth / naturalHeight : w / (h || 1);
 
-  // Preserve aspect ratio
-  const aspect = naturalWidth > 0 && naturalHeight > 0 ? naturalWidth / naturalHeight : w / (h || 1);
-
-  // Maximum width and height inside standard A4 margins (width: ~15.5cm, height: ~21cm)
   const MAX_WIDTH_CM = 15.5;
   const MAX_HEIGHT_CM = 21.0;
 
-  // 1px at 96 DPI ≈ 2.54 / 96 cm ≈ 0.0264583 cm
   let widthCm = w * (2.54 / 96);
   let heightCm = widthCm / (aspect || 1.5);
 
@@ -184,17 +201,139 @@ function computeOdfImageDimensions(
 }
 
 /**
+ * Dynamic Automatic Styles registry for exact inline colors, fonts, alignments, cell shading, and page breaks
+ */
+interface OdfStyleRegistry {
+  styles: Map<string, string>;
+  registerTextStyle: (props: {
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    strike?: boolean;
+    color?: string | null;
+    bgColor?: string | null;
+    fontSize?: string | null;
+    fontFamily?: string | null;
+    textPosition?: string | null;
+  }) => string;
+  registerParagraphStyle: (props: {
+    parent?: string;
+    align?: string | null;
+    breakBefore?: boolean;
+  }) => string;
+  registerCellStyle: (bgColor?: string | null, isHeader?: boolean) => string;
+}
+
+function createOdfStyleRegistry(): OdfStyleRegistry {
+  const styles = new Map<string, string>();
+  const keyToName = new Map<string, string>();
+  let counter = 1;
+
+  return {
+    styles,
+    registerTextStyle(props) {
+      const key = `T:${JSON.stringify(props)}`;
+      if (keyToName.has(key)) return keyToName.get(key)!;
+      const name = `T_Auto_${counter++}`;
+      keyToName.set(key, name);
+
+      const attrs: string[] = [];
+      if (props.bold) attrs.push('fo:font-weight="bold"');
+      if (props.italic) attrs.push('fo:font-style="italic"');
+      if (props.underline) {
+        attrs.push(
+          'style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"'
+        );
+      }
+      if (props.strike) attrs.push('style:text-line-through-style="solid"');
+      if (props.color) attrs.push(`fo:color="${escapeXml(props.color)}"`);
+      if (props.bgColor) attrs.push(`fo:background-color="${escapeXml(props.bgColor)}"`);
+      if (props.fontSize) attrs.push(`fo:font-size="${escapeXml(props.fontSize)}"`);
+      if (props.fontFamily) {
+        const cleanFont = props.fontFamily.replace(/['"]/g, '').split(',')[0].trim();
+        if (cleanFont) attrs.push(`fo:font-family="${escapeXml(cleanFont)}"`);
+      }
+      if (props.textPosition) attrs.push(`style:text-position="${props.textPosition}"`);
+
+      const xml = `    <style:style style:name="${name}" style:family="text">\n      <style:text-properties ${attrs.join(' ')}/>\n    </style:style>`;
+      styles.set(name, xml);
+      return name;
+    },
+    registerParagraphStyle(props) {
+      const key = `P:${JSON.stringify(props)}`;
+      if (keyToName.has(key)) return keyToName.get(key)!;
+      const name = `P_Auto_${counter++}`;
+      keyToName.set(key, name);
+
+      const parent = props.parent || 'Standard';
+      const pAttrs: string[] = [];
+      if (props.align) {
+        const mapped = props.align === 'justify' ? 'justify' : props.align;
+        pAttrs.push(`fo:text-align="${escapeXml(mapped)}"`);
+      }
+      if (props.breakBefore) {
+        pAttrs.push('fo:break-before="page"');
+      }
+
+      const xml = `    <style:style style:name="${name}" style:family="paragraph" style:parent-style-name="${parent}">\n      <style:paragraph-properties ${pAttrs.join(' ')}/>\n    </style:style>`;
+      styles.set(name, xml);
+      return name;
+    },
+    registerCellStyle(bgColor, isHeader) {
+      if (!bgColor) return isHeader ? 'Table_Header_Cell' : 'Table_Cell_Standard';
+      const key = `C:${bgColor}:${Boolean(isHeader)}`;
+      if (keyToName.has(key)) return keyToName.get(key)!;
+      const name = `TC_Auto_${counter++}`;
+      keyToName.set(key, name);
+      const xml = `    <style:style style:name="${name}" style:family="table-cell">\n      <style:table-cell-properties fo:padding="0.2cm" fo:border="0.05pt solid #111827" fo:background-color="${escapeXml(bgColor)}"/>\n    </style:style>`;
+      styles.set(name, xml);
+      return name;
+    },
+  };
+}
+
+type ImageMapEntry = {
+  odfPath: string;
+  mimeType: string;
+  widthCm?: string;
+  heightCm?: string;
+};
+
+/**
  * Converts HTML <table> elements into valid OASIS OpenDocument <table:table> XML
- * Guarantees required <table:table-column> definitions so tables maintain accurate grid dimensions (e.g. 3x3)
  */
 function convertTableToOdfXml(
   tableEl: HTMLElement,
-  imageMap: Map<string, { odfPath: string; mimeType: string; widthCm?: string; heightCm?: string }>
+  imageMap: Map<string, ImageMapEntry>,
+  styleRegistry: OdfStyleRegistry
 ): string {
-  // 1. Calculate the column count accurately across all rows and colgroups
-  const allRows = Array.from(tableEl.querySelectorAll('tr'));
+  // Collect only direct table rows (thead > tr, tbody > tr, tfoot > tr, :scope > tr)
+  const headerRows: HTMLElement[] = [];
+  const bodyRows: HTMLElement[] = [];
+
+  for (const child of Array.from(tableEl.children)) {
+    const tag = child.tagName.toLowerCase();
+    if (tag === 'thead') {
+      Array.from(child.children).forEach((r) => {
+        if (r.tagName.toLowerCase() === 'tr') headerRows.push(r as HTMLElement);
+      });
+    } else if (tag === 'tbody' || tag === 'tfoot') {
+      Array.from(child.children).forEach((r) => {
+        if (r.tagName.toLowerCase() === 'tr') bodyRows.push(r as HTMLElement);
+      });
+    } else if (tag === 'tr') {
+      bodyRows.push(child as HTMLElement);
+    }
+  }
+
+  // If no explicit thead, promote first row containing <th>
+  if (headerRows.length === 0 && bodyRows.length > 0 && bodyRows[0].querySelector(':scope > th')) {
+    headerRows.push(bodyRows.shift()!);
+  }
+
+  const allDirectRows = [...headerRows, ...bodyRows];
   let maxCols = 0;
-  allRows.forEach((tr) => {
+  allDirectRows.forEach((tr) => {
     let rowCols = 0;
     Array.from(tr.children).forEach((cell) => {
       const tag = cell.tagName.toLowerCase();
@@ -206,20 +345,17 @@ function convertTableToOdfXml(
     if (rowCols > maxCols) maxCols = rowCols;
   });
 
-  // Check col elements if present
-  const colElements = tableEl.querySelectorAll('colgroup col, col');
+  const colElements = tableEl.querySelectorAll(':scope > colgroup > col, :scope > col');
   if (colElements.length > maxCols) {
     maxCols = colElements.length;
   }
   if (maxCols <= 0) maxCols = 1;
 
-  // 2. Generate explicit column definitions (<table:table-column>) - MANDATORY for ODF validity
   let columnsXml = '';
   for (let c = 0; c < maxCols; c++) {
     columnsXml += `  <table:table-column table:style-name="Table_Col_Standard"/>\n`;
   }
 
-  // 3. Process table rows helper
   const renderRow = (tr: HTMLElement, isHeaderRow: boolean): string => {
     let rowXml = `    <table:table-row>\n`;
     const cells = Array.from(tr.children).filter(
@@ -228,23 +364,19 @@ function convertTableToOdfXml(
 
     cells.forEach((cell) => {
       const isHeaderCell = isHeaderRow || cell.tagName.toLowerCase() === 'th';
-      const cellStyle = isHeaderCell ? 'Table_Header_Cell' : 'Table_Cell_Standard';
+      const bgHex = cssColorToHexCss(cell.style.backgroundColor);
+      const cellStyle = styleRegistry.registerCellStyle(bgHex, isHeaderCell);
       const pStyle = isHeaderCell ? 'Table_Header_Contents' : 'Table_Contents';
 
       const colspan = parseInt(cell.getAttribute('colspan') || '1', 10) || 1;
       const rowspan = parseInt(cell.getAttribute('rowspan') || '1', 10) || 1;
 
       let spanAttr = '';
-      if (colspan > 1) {
-        spanAttr += ` table:number-columns-spanned="${colspan}"`;
-      }
-      if (rowspan > 1) {
-        spanAttr += ` table:number-rows-spanned="${rowspan}"`;
-      }
+      if (colspan > 1) spanAttr += ` table:number-columns-spanned="${colspan}"`;
+      if (rowspan > 1) spanAttr += ` table:number-rows-spanned="${rowspan}"`;
 
-      // Convert child nodes inside cell
       let cellBody = Array.from(cell.childNodes)
-        .map((child) => htmlElementToOdfXml(child, imageMap))
+        .map((child) => htmlElementToOdfXml(child, imageMap, styleRegistry))
         .join('');
 
       if (!cellBody.trim().startsWith('<text:p') && !cellBody.trim().startsWith('<text:h')) {
@@ -253,7 +385,6 @@ function convertTableToOdfXml(
 
       rowXml += `      <table:table-cell table:style-name="${cellStyle}" office:value-type="string"${spanAttr}>\n        ${cellBody}\n      </table:table-cell>\n`;
 
-      // In ODF specification: spanned columns require <table:covered-table-cell/>
       if (colspan > 1) {
         for (let s = 1; s < colspan; s++) {
           rowXml += `      <table:covered-table-cell/>\n`;
@@ -265,36 +396,15 @@ function convertTableToOdfXml(
     return rowXml;
   };
 
-  // 4. Assemble the table header rows vs normal body rows
-  const thead = tableEl.querySelector('thead');
   let headerXml = '';
-  if (thead) {
-    const theadRows = Array.from(thead.querySelectorAll('tr'));
-    theadRows.forEach((tr) => {
-      headerXml += renderRow(tr as HTMLElement, true);
-    });
-  }
+  headerRows.forEach((tr) => {
+    headerXml += renderRow(tr, true);
+  });
 
   let bodyXml = '';
-  if (thead) {
-    const tbody = tableEl.querySelector('tbody');
-    const tbodyRows = tbody
-      ? Array.from(tbody.querySelectorAll('tr'))
-      : Array.from(tableEl.querySelectorAll(':scope > tr')).filter((r) => !thead.contains(r));
-    tbodyRows.forEach((tr) => {
-      bodyXml += renderRow(tr as HTMLElement, false);
-    });
-  } else {
-    // No explicit thead: if first row contains th, treat it as header row
-    allRows.forEach((tr, index) => {
-      const hasTh = tr.querySelector('th') !== null;
-      if (index === 0 && hasTh) {
-        headerXml += renderRow(tr as HTMLElement, true);
-      } else {
-        bodyXml += renderRow(tr as HTMLElement, false);
-      }
-    });
-  }
+  bodyRows.forEach((tr) => {
+    bodyXml += renderRow(tr, false);
+  });
 
   const tableId = Math.floor(Math.random() * 1000000);
   let tableContent = columnsXml;
@@ -311,7 +421,8 @@ function convertTableToOdfXml(
  */
 function htmlElementToOdfXml(
   node: Node,
-  imageMap: Map<string, { odfPath: string; mimeType: string; widthCm?: string; heightCm?: string }>
+  imageMap: Map<string, ImageMapEntry>,
+  styleRegistry: OdfStyleRegistry
 ): string {
   if (node.nodeType === Node.TEXT_NODE) {
     const text = node.textContent || '';
@@ -326,26 +437,57 @@ function htmlElementToOdfXml(
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
 
-  // Helper to convert child nodes
+  // Skip raw checkbox inputs in TipTap TaskLists (handled by li)
+  if (tag === 'input' && (el as HTMLInputElement).type === 'checkbox') {
+    return '';
+  }
+
+  // Handle TipTap Math nodes
+  if (
+    (tag === 'span' && el.getAttribute('data-type') === 'math-inline') ||
+    el.classList.contains('tiptap-math-inline')
+  ) {
+    const latex = el.getAttribute('data-latex') || el.textContent || '';
+    const styleName = styleRegistry.registerTextStyle({ italic: true, color: '#1e3a8a' });
+    return `<text:span text:style-name="${styleName}">${escapeXml(latex)}</text:span>`;
+  }
+  if (
+    (tag === 'div' && el.getAttribute('data-type') === 'math-block') ||
+    el.classList.contains('tiptap-math-block')
+  ) {
+    const latex = el.getAttribute('data-latex') || el.textContent || '';
+    const pStyle = styleRegistry.registerParagraphStyle({ align: 'center' });
+    const tStyle = styleRegistry.registerTextStyle({ italic: true, color: '#1e3a8a' });
+    return `<text:p text:style-name="${pStyle}"><text:span text:style-name="${tStyle}">${escapeXml(latex)}</text:span></text:p>\n`;
+  }
+
   const childrenXml = Array.from(el.childNodes)
-    .map(child => htmlElementToOdfXml(child, imageMap))
+    .map((child) => htmlElementToOdfXml(child, imageMap, styleRegistry))
     .join('');
 
   switch (tag) {
     case 'h1':
-      return `<text:h text:style-name="Heading_20_1" text:outline-level="1">${childrenXml}</text:h>\n`;
     case 'h2':
-      return `<text:h text:style-name="Heading_20_2" text:outline-level="2">${childrenXml}</text:h>\n`;
     case 'h3':
-      return `<text:h text:style-name="Heading_20_3" text:outline-level="3">${childrenXml}</text:h>\n`;
     case 'h4':
-      return `<text:h text:style-name="Heading_20_4" text:outline-level="4">${childrenXml}</text:h>\n`;
     case 'h5':
-    case 'h6':
-      return `<text:h text:style-name="Heading_20_5" text:outline-level="5">${childrenXml}</text:h>\n`;
+    case 'h6': {
+      const level = Math.min(5, Math.max(1, parseInt(tag.slice(1), 10) || 1));
+      const baseStyle = `Heading_20_${level}`;
+      const align = el.style.textAlign || el.getAttribute('align');
+      const styleName = align
+        ? styleRegistry.registerParagraphStyle({ parent: baseStyle, align })
+        : baseStyle;
+      return `<text:h text:style-name="${styleName}" text:outline-level="${level}">${childrenXml}</text:h>\n`;
+    }
 
-    case 'p':
-      return `<text:p text:style-name="Standard">${childrenXml || ' '}</text:p>\n`;
+    case 'p': {
+      const align = el.style.textAlign || el.getAttribute('align');
+      const styleName = align
+        ? styleRegistry.registerParagraphStyle({ parent: 'Standard', align })
+        : 'Standard';
+      return `<text:p text:style-name="${styleName}">${childrenXml || ' '}</text:p>\n`;
+    }
 
     case 'strong':
     case 'b':
@@ -363,20 +505,49 @@ function htmlElementToOdfXml(
     case 'strike':
       return `<text:span text:style-name="T_Strike">${childrenXml}</text:span>`;
 
+    case 'sub': {
+      const sName = styleRegistry.registerTextStyle({ textPosition: 'sub 58%' });
+      return `<text:span text:style-name="${sName}">${childrenXml}</text:span>`;
+    }
+
+    case 'sup': {
+      const sName = styleRegistry.registerTextStyle({ textPosition: 'super 58%' });
+      return `<text:span text:style-name="${sName}">${childrenXml}</text:span>`;
+    }
+
+    case 'mark': {
+      const bg = cssColorToHexCss(el.style.backgroundColor) || '#fef08a';
+      const sName = styleRegistry.registerTextStyle({ bgColor: bg });
+      return `<text:span text:style-name="${sName}">${childrenXml}</text:span>`;
+    }
+
     case 'code':
       return `<text:span text:style-name="T_Source_Code">${childrenXml}</text:span>`;
 
     case 'span': {
-      // Check inline styles like color
-      const color = el.style.color;
-      if (color) {
-        return `<text:span text:style-name="T_Color">${childrenXml}</text:span>`;
+      const color = cssColorToHexCss(el.style.color);
+      const bgColor = cssColorToHexCss(el.style.backgroundColor);
+      const fontSize = el.style.fontSize || null;
+      const fontFamily = el.style.fontFamily || null;
+      const bold = el.style.fontWeight === 'bold' || parseInt(el.style.fontWeight || '0', 10) >= 600;
+      const italic = el.style.fontStyle === 'italic';
+
+      if (color || bgColor || fontSize || fontFamily || bold || italic) {
+        const sName = styleRegistry.registerTextStyle({
+          color,
+          bgColor,
+          fontSize,
+          fontFamily,
+          bold,
+          italic,
+        });
+        return `<text:span text:style-name="${sName}">${childrenXml}</text:span>`;
       }
       return childrenXml;
     }
 
     case 'a': {
-      const href = el.getAttribute('href') || '#';
+      const href = sanitizeUrl(el.getAttribute('href'), false);
       return `<text:a xlink:type="simple" xlink:href="${escapeXml(href)}">${childrenXml}</text:a>`;
     }
 
@@ -387,22 +558,58 @@ function htmlElementToOdfXml(
       return `<text:list text:style-name="L_Number">${childrenXml}</text:list>\n`;
 
     case 'li': {
-      // Item contains a paragraph
-      let content = childrenXml;
-      if (!content.trim().startsWith('<text:p')) {
-        content = `<text:p text:style-name="Standard">${content}</text:p>`;
+      const isTaskItem =
+        el.getAttribute('data-type') === 'taskItem' ||
+        el.querySelector('input[type="checkbox"]') !== null;
+      const checked =
+        el.getAttribute('data-checked') === 'true' ||
+        (el.querySelector('input[type="checkbox"]') as HTMLInputElement)?.checked === true;
+      const prefix = isTaskItem ? (checked ? '☑ ' : '☐ ') : '';
+
+      // Separate child lists vs item content
+      let ownContent = '';
+      let nestedListXml = '';
+      for (const child of Array.from(el.childNodes)) {
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          const childTag = (child as HTMLElement).tagName.toLowerCase();
+          if (childTag === 'ul' || childTag === 'ol') {
+            nestedListXml += htmlElementToOdfXml(child, imageMap, styleRegistry);
+            continue;
+          }
+          if (childTag === 'label') continue;
+        }
+        ownContent += htmlElementToOdfXml(child, imageMap, styleRegistry);
       }
-      return `<text:list-item>${content}</text:list-item>\n`;
+
+      let content = ownContent.trim();
+      if (!content.startsWith('<text:p') && !content.startsWith('<text:h')) {
+        content = `<text:p text:style-name="Standard">${prefix}${content}</text:p>`;
+      } else if (prefix) {
+        content = content.replace(/(<text:p[^>]*>)/, `$1${prefix}`);
+      }
+      return `<text:list-item>${content}${nestedListXml}</text:list-item>\n`;
     }
 
-    case 'blockquote':
+    case 'blockquote': {
+      const pNodes = Array.from(el.children).filter((c) => c.tagName.toLowerCase() === 'p');
+      if (pNodes.length > 0) {
+        return pNodes
+          .map((p) => {
+            const inner = Array.from(p.childNodes)
+              .map((c) => htmlElementToOdfXml(c, imageMap, styleRegistry))
+              .join('');
+            return `<text:p text:style-name="Quotations">${inner}</text:p>\n`;
+          })
+          .join('');
+      }
       return `<text:p text:style-name="Quotations">${childrenXml}</text:p>\n`;
+    }
 
     case 'pre':
       return `<text:p text:style-name="Preformatted_20_Text">${childrenXml}</text:p>\n`;
 
     case 'table':
-      return convertTableToOdfXml(el, imageMap);
+      return convertTableToOdfXml(el, imageMap, styleRegistry);
 
     case 'colgroup':
     case 'col':
@@ -425,8 +632,13 @@ function htmlElementToOdfXml(
       return `<table:table-cell table:style-name="Table_Cell_Standard" office:value-type="string">\n${cellContent}\n</table:table-cell>\n`;
     }
 
-    case 'hr':
+    case 'hr': {
+      if (el.classList.contains('word-page-break')) {
+        const pbStyle = styleRegistry.registerParagraphStyle({ breakBefore: true });
+        return `<text:p text:style-name="${pbStyle}"> </text:p>\n`;
+      }
       return `<text:p text:style-name="Horizontal_Line">________________________________________</text:p>\n`;
+    }
 
     case 'br':
       return `<text:line-break/>`;
@@ -454,7 +666,7 @@ function htmlElementToOdfXml(
 }
 
 /**
- * Generate standard OASIS OpenDocument meta.xml
+ * Generate standard OASIS OpenDocument meta.xml with accurate counts
  */
 function generateMetaXml(options: {
   title: string;
@@ -464,6 +676,8 @@ function generateMetaXml(options: {
   wordCount: number;
   paraCount: number;
   charCount: number;
+  tableCount: number;
+  imageCount: number;
 }): string {
   const isoCreated = new Date().toISOString();
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -487,14 +701,14 @@ function generateMetaXml(options: {
       meta:paragraph-count="${options.paraCount}"
       meta:word-count="${options.wordCount}"
       meta:character-count="${options.charCount}"
-      meta:table-count="1"
-      meta:image-count="1"/>
+      meta:table-count="${options.tableCount}"
+      meta:image-count="${options.imageCount}"/>
   </office:meta>
 </office:document-meta>`;
 }
 
 /**
- * Generate standard OASIS OpenDocument styles.xml
+ * Generate standard OASIS OpenDocument styles.xml including list definitions
  */
 function generateStylesXml(): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -531,6 +745,16 @@ function generateStylesXml(): string {
       <style:paragraph-properties fo:margin-top="0.3cm" fo:margin-bottom="0.15cm"/>
       <style:text-properties style:font-name="Segoe UI" fo:font-size="12pt" fo:font-weight="bold" fo:color="#334155"/>
     </style:style>
+    <style:style style:name="Heading_20_4" style:family="paragraph" style:parent-style-name="Standard" style:next-style-name="Standard">
+      <style:paragraph-properties fo:margin-top="0.25cm" fo:margin-bottom="0.12cm"/>
+      <style:text-properties style:font-name="Segoe UI" fo:font-size="11pt" fo:font-weight="bold" fo:color="#475569"/>
+    </style:style>
+    <text:list-style style:name="L_Bullet">
+      <text:list-level-style-bullet text:level="1" text:bullet-char="•"/>
+    </text:list-style>
+    <text:list-style style:name="L_Number">
+      <text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/>
+    </text:list-style>
   </office:styles>
   <office:master-styles>
     <style:master-page style:name="Standard" style:page-layout-name="Mpm1"/>
@@ -538,12 +762,12 @@ function generateStylesXml(): string {
 </office:document-styles>`;
 }
 
-/**
- * Generate standard OASIS OpenDocument META-INF/manifest.xml
- */
 function generateManifestXml(files: { path: string; mimeType: string }[]): string {
   const entries = files
-    .map(f => `  <manifest:file-entry manifest:full-path="${escapeXml(f.path)}" manifest:media-type="${escapeXml(f.mimeType)}"/>`)
+    .map(
+      (f) =>
+        `  <manifest:file-entry manifest:full-path="${escapeXml(f.path)}" manifest:media-type="${escapeXml(f.mimeType)}"/>`
+    )
     .join('\n');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -556,10 +780,7 @@ ${entries}
 </manifest:manifest>`;
 }
 
-/**
- * Generate full OASIS OpenDocument content.xml
- */
-function generateContentXml(bodyTextXml: string): string {
+function generateContentXml(bodyTextXml: string, dynamicAutoStylesXml = ''): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
   xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
@@ -612,9 +833,6 @@ function generateContentXml(bodyTextXml: string): string {
     <style:style style:name="T_Source_Code" style:family="text">
       <style:text-properties style:font-name="Courier New" fo:font-family="'Courier New'" fo:background-color="#f1f5f9" fo:color="#0f172a"/>
     </style:style>
-    <style:style style:name="T_Color" style:family="text">
-      <style:text-properties fo:color="#2563eb"/>
-    </style:style>
     <style:style style:name="Table_Standard" style:family="table">
       <style:table-properties style:width="17cm" table:align="margins" fo:margin-top="0.3cm" fo:margin-bottom="0.3cm"/>
     </style:style>
@@ -639,9 +857,17 @@ function generateContentXml(bodyTextXml: string): string {
       <style:paragraph-properties fo:margin-left="1cm" fo:margin-right="1cm" fo:margin-top="0.25cm" fo:margin-bottom="0.25cm" fo:border-left="0.1cm solid #cbd5e1" fo:padding-left="0.3cm"/>
       <style:text-properties fo:font-style="italic" fo:color="#475569"/>
     </style:style>
+    <style:style style:name="Preformatted_20_Text" style:family="paragraph" style:parent-style-name="Standard">
+      <style:paragraph-properties fo:background-color="#f1f5f9" fo:padding="0.25cm"/>
+      <style:text-properties style:font-name="Courier New" fo:font-family="'Courier New'" fo:font-size="10pt"/>
+    </style:style>
+    <style:style style:name="Horizontal_Line" style:family="paragraph" style:parent-style-name="Standard">
+      <style:text-properties fo:color="#94a3b8"/>
+    </style:style>
     <style:style style:name="fr1" style:family="graphic" style:parent-style-name="Graphics">
       <style:graphic-properties style:wrap="parallel" style:number-wrapped-paragraphs="no-limit" style:vertical-pos="top" style:vertical-rel="paragraph" style:horizontal-pos="center" style:horizontal-rel="paragraph" fo:clip="rect(0cm, 0cm, 0cm, 0cm)" draw:luminance="0%" draw:contrast="0%" draw:red="0%" draw:green="0%" draw:blue="0%" draw:gamma="100%" draw:color-inversion="false" draw:image-opacity="100%" draw:color-mode="standard"/>
     </style:style>
+${dynamicAutoStylesXml}
   </office:automatic-styles>
   <office:body>
     <office:text>
@@ -661,16 +887,18 @@ export async function exportOdfPackage(
   const docTitle = options.title || 'Untitled Document';
   const authorName = options.author || 'OpenDocument Editor';
   const rawProjectName = options.projectName || docTitle.replace(/\.[^.]+$/, '');
-  const safeProjectName = rawProjectName.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase() || 'document';
+  const safeProjectName =
+    rawProjectName.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase() || 'document';
   const fileName = `${safeProjectName}.odt`;
 
-  // Parse HTML using DOMParser
   const parser = new DOMParser();
   const doc = parser.parseFromString(editorHtml || '<p>Empty Document</p>', 'text/html');
 
-  // Extract all images and calculate natural dimensions to prevent stretching
   const images = Array.from(doc.querySelectorAll('img'));
-  const imageMap = new Map<string, { odfPath: string; mimeType: string; bytes: Uint8Array; widthCm: string; heightCm: string }>();
+  const imageMap = new Map<
+    string,
+    { odfPath: string; mimeType: string; bytes: Uint8Array; widthCm: string; heightCm: string }
+  >();
   const extractedPictures: OdfExtractedPicture[] = [];
 
   let imgCounter = 1;
@@ -679,37 +907,56 @@ export async function exportOdfPackage(
     if (!src) continue;
 
     if (!imageMap.has(src)) {
-      const mimeType = detectMimeType(src);
+      let mimeType = detectMimeType(src);
+      let bytes: Uint8Array;
+      if (src.startsWith('data:')) {
+        bytes = base64ToUint8Array(src);
+      } else {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 7000);
+        try {
+          const resp = await fetch(src, { signal: controller.signal });
+          clearTimeout(timeoutId);
+          if (!resp.ok) throw new Error('HTTP error');
+          const blob = await resp.blob();
+          if (blob.type && blob.type.startsWith('image/')) {
+            mimeType = blob.type;
+          }
+          const buf = await blob.arrayBuffer();
+          bytes = new Uint8Array(buf);
+        } catch {
+          clearTimeout(timeoutId);
+          bytes = base64ToUint8Array(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+          );
+          mimeType = 'image/png';
+        }
+      }
+
       const ext = getExtensionForMime(mimeType);
       const odfPath = `Pictures/image${imgCounter}.${ext}`;
       const picName = `image${imgCounter}.${ext}`;
       imgCounter++;
 
-      let bytes: Uint8Array;
-      if (src.startsWith('data:')) {
-        bytes = base64ToUint8Array(src);
-      } else {
-        try {
-          const resp = await fetch(src);
-          const buf = await resp.arrayBuffer();
-          bytes = new Uint8Array(buf);
-        } catch {
-          // Fallback 1x1 transparent png
-          bytes = base64ToUint8Array('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
-        }
-      }
-
-      // Compute natural dimensions and proportional sizing to prevent stretching
       const dims = await getImageDimensions(src, img);
-      const explicitWidth = parseInt(img.getAttribute('width') || img.style.width || '0', 10) || undefined;
-      const explicitHeight = parseInt(img.getAttribute('height') || img.style.height || '0', 10) || undefined;
-      const { widthCm, heightCm } = computeOdfImageDimensions(dims.width, dims.height, explicitWidth, explicitHeight);
+      const explicitWidth =
+        parseInt(img.getAttribute('width') || img.style.width || '0', 10) || undefined;
+      const explicitHeight =
+        parseInt(img.getAttribute('height') || img.style.height || '0', 10) || undefined;
+      const { widthCm, heightCm } = computeOdfImageDimensions(
+        dims.width,
+        dims.height,
+        explicitWidth,
+        explicitHeight
+      );
 
       imageMap.set(src, { odfPath, mimeType, bytes, widthCm, heightCm });
       extractedPictures.push({
         name: picName,
         relativePath: odfPath,
-        dataUrl: src.startsWith('data:') ? src : `data:${mimeType};base64,${btoa(String.fromCharCode(...bytes.slice(0, 100)))}`,
+        dataUrl: src.startsWith('data:')
+          ? src
+          : `data:${mimeType};base64,${uint8ArrayToBase64(bytes)}`,
         sizeBytes: bytes.byteLength,
         mimeType,
         width: dims.width,
@@ -718,24 +965,26 @@ export async function exportOdfPackage(
     }
   }
 
-  // Convert HTML Body to OpenDocument XML Body
+  const styleRegistry = createOdfStyleRegistry();
   let bodyXml = '';
-  Array.from(doc.body.childNodes).forEach(node => {
-    bodyXml += htmlElementToOdfXml(node, imageMap);
+  Array.from(doc.body.childNodes).forEach((node) => {
+    bodyXml += htmlElementToOdfXml(node, imageMap, styleRegistry);
   });
 
   if (!bodyXml.trim()) {
     bodyXml = `<text:p text:style-name="Standard">${escapeXml(doc.body.textContent || ' ')}</text:p>`;
   }
 
-  // Stats calculation
+  const dynamicStylesXml = Array.from(styleRegistry.styles.values()).join('\n');
+
   const textContent = doc.body.textContent || '';
   const words = textContent.trim().split(/\s+/).filter(Boolean).length;
   const chars = textContent.length;
   const paras = doc.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, tr').length || 1;
+  const tableCount = doc.querySelectorAll('table').length;
+  const imageCount = extractedPictures.length;
 
-  // Generate ODF XML parts
-  const contentXml = generateContentXml(bodyXml);
+  const contentXml = generateContentXml(bodyXml, dynamicStylesXml);
   const stylesXml = generateStylesXml();
   const metaXml = generateMetaXml({
     title: docTitle,
@@ -745,6 +994,8 @@ export async function exportOdfPackage(
     wordCount: words,
     charCount: chars,
     paraCount: paras,
+    tableCount,
+    imageCount,
   });
 
   const manifestFiles: { path: string; mimeType: string }[] = [];
@@ -753,22 +1004,17 @@ export async function exportOdfPackage(
   });
   const manifestXml = generateManifestXml(manifestFiles);
 
-  // Package into standard ZIP container using JSZip
   const zip = new JSZip();
-
-  // OASIS Standard: mimetype must be the FIRST file, and stored UNCOMPRESSED (stored)
   zip.file('mimetype', 'application/vnd.oasis.opendocument.text', { compression: 'STORE' });
   zip.file('content.xml', contentXml);
   zip.file('styles.xml', stylesXml);
   zip.file('meta.xml', metaXml);
   zip.file('META-INF/manifest.xml', manifestXml);
 
-  // Add pictures
   imageMap.forEach((val) => {
     zip.file(val.odfPath, val.bytes);
   });
 
-  // Generate Blob
   const blob = await zip.generateAsync({
     type: 'blob',
     mimeType: 'application/vnd.oasis.opendocument.text',
@@ -776,24 +1022,35 @@ export async function exportOdfPackage(
     compressionOptions: { level: 9 },
   });
 
-  // Build entries list
+  const knownSizes = new Map<string, number>([
+    ['mimetype', 'application/vnd.oasis.opendocument.text'.length],
+    ['content.xml', new Blob([contentXml]).size],
+    ['styles.xml', new Blob([stylesXml]).size],
+    ['meta.xml', new Blob([metaXml]).size],
+    ['META-INF/manifest.xml', new Blob([manifestXml]).size],
+  ]);
+  imageMap.forEach((val) => knownSizes.set(val.odfPath, val.bytes.byteLength));
+
   const entries: OdfEntry[] = [];
   let uncompressedSize = 0;
   zip.forEach((relPath, entry) => {
-    // estimate uncompressed size
+    const size =
+      knownSizes.get(relPath) ??
+      ((entry as any)._data?.uncompressedSize || 0);
+    uncompressedSize += size;
     entries.push({
       name: relPath,
-      size: (entry as any)._data ? (entry as any)._data.uncompressedSize || 0 : 0,
+      size,
       isDir: entry.dir,
       date: entry.date,
     });
   });
 
-  uncompressedSize = contentXml.length + stylesXml.length + metaXml.length + manifestXml.length;
-  extractedPictures.forEach(p => uncompressedSize += p.sizeBytes);
-
   const fileSizeBytes = blob.size;
-  const ratioNum = uncompressedSize > 0 ? Math.max(0, Math.round((1 - fileSizeBytes / uncompressedSize) * 100)) : 0;
+  const ratioNum =
+    uncompressedSize > 0
+      ? Math.max(0, Math.round((1 - fileSizeBytes / uncompressedSize) * 100))
+      : 0;
   const compressionRatio = `${ratioNum}%`;
 
   const inspection: OdfInspectionResult = {
@@ -828,7 +1085,7 @@ export async function exportOdfPackage(
     title: docTitle,
     author: authorName,
     cachedAt: new Date().toLocaleString(),
-    picturesSummary: extractedPictures.map(p => ({
+    picturesSummary: extractedPictures.map((p) => ({
       name: p.name,
       sizeBytes: p.sizeBytes,
       mimeType: p.mimeType,
@@ -837,6 +1094,109 @@ export async function exportOdfPackage(
   });
 
   return { blob, fileName, inspection };
+}
+
+interface ParsedOdfStyleDef {
+  parent?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  color?: string;
+  bgColor?: string;
+  fontSize?: string;
+  fontFamily?: string;
+  textAlign?: string;
+  subScript?: boolean;
+  superScript?: boolean;
+}
+
+function getOdfLocalName(el: Element): string {
+  return (el.localName || el.nodeName.split(':').pop() || '').toLowerCase();
+}
+
+function getOdfAttr(el: Element, localAttrName: string): string | null {
+  for (let i = 0; i < el.attributes.length; i++) {
+    const a = el.attributes[i];
+    const local = (a.localName || a.name.split(':').pop() || '').toLowerCase();
+    if (local === localAttrName.toLowerCase()) return a.value;
+  }
+  return null;
+}
+
+function collectOdfStylesAndLists(
+  xmlDocs: Document[]
+): {
+  styleMap: Map<string, ParsedOdfStyleDef>;
+  listTypeMap: Map<string, 'ol' | 'ul'>;
+} {
+  const styleMap = new Map<string, ParsedOdfStyleDef>();
+  const listTypeMap = new Map<string, 'ol' | 'ul'>();
+
+  for (const doc of xmlDocs) {
+    if (!doc?.documentElement) continue;
+    const allEls = doc.documentElement.getElementsByTagName('*');
+
+    for (let i = 0; i < allEls.length; i++) {
+      const el = allEls[i];
+      const local = getOdfLocalName(el);
+
+      if (local === 'style') {
+        const name = getOdfAttr(el, 'name');
+        if (!name) continue;
+        const parent = getOdfAttr(el, 'parent-style-name') || undefined;
+        const def: ParsedOdfStyleDef = { parent };
+
+        for (const child of Array.from(el.children)) {
+          const cLocal = getOdfLocalName(child);
+          if (cLocal === 'text-properties') {
+            if (getOdfAttr(child, 'font-weight') === 'bold') def.bold = true;
+            if (getOdfAttr(child, 'font-style') === 'italic') def.italic = true;
+            const u = getOdfAttr(child, 'text-underline-style');
+            if (u && u !== 'none') def.underline = true;
+            const s = getOdfAttr(child, 'text-line-through-style');
+            if (s && s !== 'none') def.strike = true;
+            const color = getOdfAttr(child, 'color');
+            if (color) def.color = color;
+            const bg = getOdfAttr(child, 'background-color');
+            if (bg && bg !== 'transparent') def.bgColor = bg;
+            const fs = getOdfAttr(child, 'font-size');
+            if (fs) def.fontSize = fs;
+            const ff = getOdfAttr(child, 'font-family') || getOdfAttr(child, 'font-name');
+            if (ff) def.fontFamily = ff;
+            const pos = getOdfAttr(child, 'text-position');
+            if (pos) {
+              if (pos.toLowerCase().startsWith('sub') || pos.startsWith('-')) def.subScript = true;
+              else if (pos.toLowerCase().startsWith('super') || /^\d/.test(pos)) def.superScript = true;
+            }
+          } else if (cLocal === 'paragraph-properties') {
+            const align = getOdfAttr(child, 'text-align');
+            if (align) {
+              def.textAlign = align === 'start' ? 'left' : align === 'end' ? 'right' : align;
+            }
+          } else if (cLocal === 'table-cell-properties') {
+            const bg = getOdfAttr(child, 'background-color');
+            if (bg && bg !== 'transparent') def.bgColor = bg;
+          }
+        }
+        styleMap.set(name, def);
+      } else if (local === 'list-style') {
+        const name = getOdfAttr(el, 'name');
+        if (!name) continue;
+        const firstLevel = Array.from(el.children)[0];
+        if (firstLevel) {
+          const flName = getOdfLocalName(firstLevel);
+          if (flName === 'list-level-style-number') {
+            listTypeMap.set(name, 'ol');
+          } else {
+            listTypeMap.set(name, 'ul');
+          }
+        }
+      }
+    }
+  }
+
+  return { styleMap, listTypeMap };
 }
 
 /**
@@ -863,7 +1223,6 @@ export async function parseOdfPackage(
 
   const zip = await JSZip.loadAsync(buffer);
 
-  // Verify ODF mimetype or content.xml
   const hasContentXml = zip.file('content.xml') !== null;
   if (!hasContentXml) {
     throw new Error('Not a valid OpenDocument archive: missing content.xml');
@@ -872,14 +1231,18 @@ export async function parseOdfPackage(
   const contentXml = await zip.file('content.xml')!.async('text');
   const stylesXml = zip.file('styles.xml') ? await zip.file('styles.xml')!.async('text') : '';
   const metaXml = zip.file('meta.xml') ? await zip.file('meta.xml')!.async('text') : '';
-  const manifestXml = zip.file('META-INF/manifest.xml') ? await zip.file('META-INF/manifest.xml')!.async('text') : '';
+  const manifestXml = zip.file('META-INF/manifest.xml')
+    ? await zip.file('META-INF/manifest.xml')!.async('text')
+    : '';
 
-  // Extract all pictures in Pictures/ or media/
   const extractedPictures: OdfExtractedPicture[] = [];
-  const pictureDataMap = new Map<string, string>(); // relative path -> data URL
+  const pictureDataMap = new Map<string, string>();
 
-  const pictureEntries = Object.keys(zip.files).filter(path => {
-    return (path.startsWith('Pictures/') || path.startsWith('media/') || path.startsWith('Images/')) && !zip.files[path].dir;
+  const pictureEntries = Object.keys(zip.files).filter((path) => {
+    return (
+      (path.startsWith('Pictures/') || path.startsWith('media/') || path.startsWith('Images/')) &&
+      !zip.files[path].dir
+    );
   });
 
   for (const picPath of pictureEntries) {
@@ -890,7 +1253,6 @@ export async function parseOdfPackage(
     const name = picPath.split('/').pop() || picPath;
 
     pictureDataMap.set(picPath, dataUrl);
-    // Also store normalized without leading slash
     pictureDataMap.set(picPath.replace(/^\//, ''), dataUrl);
 
     extractedPictures.push({
@@ -902,7 +1264,6 @@ export async function parseOdfPackage(
     });
   }
 
-  // Parse metadata from meta.xml
   let title = archiveName.replace(/\.[^.]+$/, '');
   let author = 'OpenDocument Author';
   let createdDate = new Date().toLocaleString();
@@ -911,94 +1272,186 @@ export async function parseOdfPackage(
   if (metaXml) {
     try {
       const metaDoc = new DOMParser().parseFromString(metaXml, 'text/xml');
-      const titleEl = metaDoc.querySelector('title, dc\\:title');
-      if (titleEl && titleEl.textContent?.trim()) title = titleEl.textContent.trim();
-
-      const creatorEl = metaDoc.querySelector('creator, dc\\:creator, initial-creator, meta\\:initial-creator');
-      if (creatorEl && creatorEl.textContent?.trim()) author = creatorEl.textContent.trim();
-
-      const dateEl = metaDoc.querySelector('date, dc\\:date, creation-date, meta\\:creation-date');
-      if (dateEl && dateEl.textContent?.trim()) {
-        createdDate = new Date(dateEl.textContent.trim()).toLocaleString();
-        updatedDate = createdDate;
+      const allMeta = metaDoc.documentElement.getElementsByTagName('*');
+      for (let i = 0; i < allMeta.length; i++) {
+        const el = allMeta[i];
+        const local = getOdfLocalName(el);
+        const val = el.textContent?.trim();
+        if (!val) continue;
+        if (local === 'title') title = val;
+        else if (local === 'creator' || local === 'initial-creator') author = val;
+        else if (local === 'date' || local === 'creation-date') {
+          const parsedDate = new Date(val);
+          if (!isNaN(parsedDate.getTime())) {
+            createdDate = parsedDate.toLocaleString();
+            updatedDate = createdDate;
+          }
+        }
       }
     } catch (e) {
       console.warn('Failed to parse meta.xml in ODF archive', e);
     }
   }
 
-  // Convert content.xml to HTML for TipTap
-  const contentDoc = new DOMParser().parseFromString(contentXml, 'text/xml');
+  const xmlParser = new DOMParser();
+  const contentDoc = xmlParser.parseFromString(contentXml, 'text/xml');
+  const stylesDoc = stylesXml ? xmlParser.parseFromString(stylesXml, 'text/xml') : null;
+  const { styleMap, listTypeMap } = collectOdfStylesAndLists(
+    stylesDoc ? [stylesDoc, contentDoc] : [contentDoc]
+  );
+
+  const escapeHtml = (text: string) =>
+    text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+
+  function findDescendantImage(el: Element): Element | undefined {
+    const all = el.getElementsByTagName('*');
+    for (let i = 0; i < all.length; i++) {
+      if (getOdfLocalName(all[i]) === 'image') return all[i];
+    }
+    return undefined;
+  }
 
   function odfNodeToHtml(node: Node): string {
     if (node.nodeType === Node.TEXT_NODE) {
-      return escapeXml(node.textContent || '');
+      return escapeHtml(node.textContent || '');
     }
 
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
 
     const el = node as Element;
-    const localName = el.localName || el.nodeName.split(':').pop() || '';
+    const localName = getOdfLocalName(el);
+
+    if (localName === 'covered-table-cell') return '';
+    if (localName === 's') {
+      const count = parseInt(getOdfAttr(el, 'c') || '1', 10) || 1;
+      return ' ' + '&nbsp;'.repeat(Math.max(0, count - 1));
+    }
+    if (localName === 'tab') {
+      return '&nbsp;&nbsp;&nbsp;&nbsp;';
+    }
+    if (localName === 'line-break') {
+      return '<br/>';
+    }
+    if (localName === 'note') {
+      const body = Array.from(el.children).find((c) => getOdfLocalName(c) === 'note-body');
+      const noteText = body?.textContent?.trim();
+      return noteText ? ` <sup>[${escapeHtml(noteText)}]</sup>` : '';
+    }
 
     const children = Array.from(el.childNodes).map(odfNodeToHtml).join('');
 
     switch (localName) {
       case 'h': {
-        const level = el.getAttribute('text:outline-level') || '1';
-        const hTag = `h${Math.min(6, Math.max(1, parseInt(level, 10)))}`;
-        return `<${hTag}>${children || '&nbsp;'}</${hTag}>`;
+        const level = getOdfAttr(el, 'outline-level') || '1';
+        const hTag = `h${Math.min(6, Math.max(1, parseInt(level, 10) || 1))}`;
+        const styleName = getOdfAttr(el, 'style-name') || '';
+        const def = styleMap.get(styleName);
+        const alignAttr = def?.textAlign ? ` style="text-align: ${def.textAlign}"` : '';
+        return `<${hTag}${alignAttr}>${children || '&nbsp;'}</${hTag}>`;
       }
 
-      case 'p':
-        return `<p>${children || '&nbsp;'}</p>`;
+      case 'p': {
+        const styleName = getOdfAttr(el, 'style-name') || '';
+        const def = styleMap.get(styleName);
+        if (/quotation/i.test(styleName)) {
+          return `<blockquote><p>${children || '&nbsp;'}</p></blockquote>`;
+        }
+        if (/preformatted/i.test(styleName)) {
+          return `<pre><code>${children}</code></pre>`;
+        }
+        const alignAttr = def?.textAlign ? ` style="text-align: ${def.textAlign}"` : '';
+        return `<p${alignAttr}>${children || '&nbsp;'}</p>`;
+      }
 
       case 'span': {
-        const styleName = el.getAttribute('text:style-name') || '';
+        const styleName = getOdfAttr(el, 'style-name') || '';
+        const def = styleMap.get(styleName);
         let wrap = children;
-        if (/bold/i.test(styleName)) wrap = `<strong>${wrap}</strong>`;
-        if (/italic/i.test(styleName)) wrap = `<em>${wrap}</em>`;
-        if (/underline/i.test(styleName)) wrap = `<u>${wrap}</u>`;
-        if (/strike/i.test(styleName)) wrap = `<s>${wrap}</s>`;
+
+        if (def?.subScript) wrap = `<sub>${wrap}</sub>`;
+        else if (def?.superScript) wrap = `<sup>${wrap}</sup>`;
+
+        if (def?.strike || /strike/i.test(styleName)) wrap = `<s>${wrap}</s>`;
+        if (def?.underline || /underline/i.test(styleName)) wrap = `<u>${wrap}</u>`;
+        if (def?.italic || /italic/i.test(styleName)) wrap = `<em>${wrap}</em>`;
+        if (def?.bold || /bold/i.test(styleName)) wrap = `<strong>${wrap}</strong>`;
+
+        const styles: string[] = [];
+        if (def?.color) styles.push(`color: ${def.color}`);
+        if (def?.bgColor) styles.push(`background-color: ${def.bgColor}`);
+        if (def?.fontSize) styles.push(`font-size: ${def.fontSize}`);
+        if (def?.fontFamily) styles.push(`font-family: '${escapeHtml(def.fontFamily)}', sans-serif`);
+
+        if (/source_code/i.test(styleName)) {
+          return `<code>${wrap}</code>`;
+        }
+        if (styles.length > 0) {
+          return `<span style="${styles.join('; ')}">${wrap}</span>`;
+        }
         return wrap;
       }
 
       case 'a': {
-        const href = el.getAttribute('xlink:href') || el.getAttribute('href') || '#';
-        return `<a href="${escapeXml(href)}">${children}</a>`;
+        const href = sanitizeUrl(getOdfAttr(el, 'href'), false);
+        return `<a href="${escapeHtml(href)}">${children}</a>`;
       }
 
       case 'list': {
-        return `<ul>${children}</ul>`;
+        const styleName = getOdfAttr(el, 'style-name') || '';
+        const resolved =
+          listTypeMap.get(styleName) || (/number|num/i.test(styleName) ? 'ol' : 'ul');
+        return `<${resolved}>${children}</${resolved}>`;
       }
 
       case 'list-item':
         return `<li>${children}</li>`;
 
       case 'table':
-        return `<table border="1"><tbody>${children}</tbody></table>`;
+        return `<table style="width: 100%; border-collapse: collapse;"><tbody>${children}</tbody></table>`;
+
+      case 'table-header-rows':
+      case 'table-rows':
+        return children;
 
       case 'table-row':
         return `<tr>${children}</tr>`;
 
-      case 'table-cell':
-        return `<td>${children || '&nbsp;'}</td>`;
+      case 'table-cell': {
+        const parentName = el.parentElement?.parentElement ? getOdfLocalName(el.parentElement.parentElement) : '';
+        const isHeader = parentName === 'table-header-rows';
+        const styleName = getOdfAttr(el, 'style-name') || '';
+        const def = styleMap.get(styleName);
+        const colspan = parseInt(getOdfAttr(el, 'number-columns-spanned') || '1', 10) || 1;
+        const rowspan = parseInt(getOdfAttr(el, 'number-rows-spanned') || '1', 10) || 1;
+        const attrs: string[] = [];
+        if (colspan > 1) attrs.push(`colspan="${colspan}"`);
+        if (rowspan > 1) attrs.push(`rowspan="${rowspan}"`);
+        const styles = ['border: 1px solid #cbd5e1', 'padding: 8px 12px'];
+        if (def?.bgColor) styles.push(`background-color: ${def.bgColor}`);
+        const tag = isHeader ? 'th' : 'td';
+        return `<${tag} ${attrs.join(' ')} style="${styles.join('; ')}">${children || '&nbsp;'}</${tag}>`;
+      }
 
       case 'frame': {
-        // Find inner draw:image
-        const imgEl = el.querySelector('image');
+        const imgEl = findDescendantImage(el);
         if (imgEl) {
-          const href = imgEl.getAttribute('xlink:href') || imgEl.getAttribute('href') || '';
+          const href = getOdfAttr(imgEl, 'href') || '';
           const cleanHref = href.replace(/^(\.\/|\/)/, '');
           const dataUrl = pictureDataMap.get(cleanHref) || pictureDataMap.get(href) || '';
           if (dataUrl) {
-            return `<p><img src="${dataUrl}" alt="Embedded ODF Picture" style="max-width: 100%; height: auto; border-radius: 4px;" /></p>`;
+            return `<img src="${dataUrl}" alt="Embedded ODF Picture" style="max-width: 100%; height: auto; border-radius: 4px;" />`;
           }
         }
         return children;
       }
 
       case 'image': {
-        const href = el.getAttribute('xlink:href') || el.getAttribute('href') || '';
+        const href = getOdfAttr(el, 'href') || '';
         const cleanHref = href.replace(/^(\.\/|\/)/, '');
         const dataUrl = pictureDataMap.get(cleanHref) || pictureDataMap.get(href) || '';
         if (dataUrl) {
@@ -1006,9 +1459,6 @@ export async function parseOdfPackage(
         }
         return '';
       }
-
-      case 'line-break':
-        return `<br/>`;
 
       case 'body':
       case 'text':
@@ -1018,7 +1468,15 @@ export async function parseOdfPackage(
     }
   }
 
-  const officeText = contentDoc.querySelector('office\\:text, text');
+  let officeText: Element | undefined;
+  const allContentEls = contentDoc.documentElement.getElementsByTagName('*');
+  for (let i = 0; i < allContentEls.length; i++) {
+    if (getOdfLocalName(allContentEls[i]) === 'text') {
+      officeText = allContentEls[i];
+      break;
+    }
+  }
+
   let finalHtml = '';
   if (officeText) {
     finalHtml = Array.from(officeText.childNodes).map(odfNodeToHtml).join('\n');
@@ -1026,27 +1484,36 @@ export async function parseOdfPackage(
     finalHtml = Array.from(contentDoc.childNodes).map(odfNodeToHtml).join('\n');
   }
 
+  finalHtml = sanitizeImportedHtml(finalHtml);
+
   if (!finalHtml.trim()) {
-    finalHtml = `<p>${escapeXml(contentDoc.textContent || 'Empty document')}</p>`;
+    finalHtml = `<p>${escapeHtml(contentDoc.textContent || 'Empty document')}</p>`;
   }
 
-  // Compile entries
   const entries: OdfEntry[] = [];
   let uncompressedBytes = 0;
   zip.forEach((path, entry) => {
+    const size = (entry as any)._data?.uncompressedSize || 0;
     entries.push({
       name: path,
-      size: (entry as any)._data?.uncompressedSize || 0,
+      size,
       isDir: entry.dir,
       date: entry.date,
     });
   });
 
-  uncompressedBytes = contentXml.length + stylesXml.length + metaXml.length;
-  extractedPictures.forEach(p => uncompressedBytes += p.sizeBytes);
+  uncompressedBytes =
+    new Blob([contentXml]).size +
+    new Blob([stylesXml]).size +
+    new Blob([metaXml]).size +
+    new Blob([manifestXml]).size;
+  extractedPictures.forEach((p) => (uncompressedBytes += p.sizeBytes));
 
   const fileSizeBytes = buffer.byteLength;
-  const ratioNum = uncompressedBytes > 0 ? Math.max(0, Math.round((1 - fileSizeBytes / uncompressedBytes) * 100)) : 0;
+  const ratioNum =
+    uncompressedBytes > 0
+      ? Math.max(0, Math.round((1 - fileSizeBytes / uncompressedBytes) * 100))
+      : 0;
   const compressionRatio = `${ratioNum}%`;
 
   const inspection: OdfInspectionResult = {
@@ -1081,7 +1548,7 @@ export async function parseOdfPackage(
     title,
     author,
     cachedAt: new Date().toLocaleString(),
-    picturesSummary: extractedPictures.map(p => ({
+    picturesSummary: extractedPictures.map((p) => ({
       name: p.name,
       sizeBytes: p.sizeBytes,
       mimeType: p.mimeType,
@@ -1096,9 +1563,6 @@ export async function parseOdfPackage(
   };
 }
 
-/**
- * Local Storage helpers
- */
 export function saveOdfToLocalCache(data: OdfCachedMeta): void {
   try {
     localStorage.setItem(LOCAL_STORAGE_ODF_CACHE, JSON.stringify(data));
@@ -1111,7 +1575,8 @@ export function loadOdfFromLocalCache(): OdfCachedMeta | null {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_ODF_CACHE);
     if (!raw) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -1121,9 +1586,6 @@ export function clearOdfLocalCache(): void {
   localStorage.removeItem(LOCAL_STORAGE_ODF_CACHE);
 }
 
-/**
- * Trigger file download helper
- */
 export function triggerOdfDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1135,9 +1597,6 @@ export function triggerOdfDownload(blob: Blob, fileName: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
-/**
- * Sample rich ODF content generator for immediate testing
- */
 export function getSampleOdfHtml(): string {
   return `<h1>Global Climate &amp; Renewable Energy Report 2026</h1>
 <p>This document is authored and compiled in strict compliance with the <strong>OASIS OpenDocument Format (ISO/IEC 26300)</strong> standard. The OpenDocument specification defines a vendor-neutral, XML-based file format for office applications.</p>
@@ -1176,6 +1635,6 @@ export function getSampleOdfHtml(): string {
     </tr>
   </tbody>
 </table>
-<blockquote>"The transition to open document standards guarantees archival stability and digital longevity across decades without fear of proprietary lock-in." — OASIS Technical Committee</blockquote>
+<blockquote><p>"The transition to open document standards guarantees archival stability and digital longevity across decades without fear of proprietary lock-in." — OASIS Technical Committee</p></blockquote>
 <p>Every element in this file is structured into clean <code>office:body</code>, <code>office:text</code>, and <code>Pictures/</code> parts ready for LibreOffice Writer, Google Docs, and Microsoft Word.</p>`;
 }

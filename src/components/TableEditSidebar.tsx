@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Editor } from '@tiptap/react';
 import { findTable, CellSelection } from '@tiptap/pm/tables';
 import {
@@ -222,6 +222,14 @@ export const TableEditSidebar: React.FC<TableEditSidebarProps> = ({
     { color: '#ec4899', bg: 'bg-[#ec4899]', text: 'text-white' },
   ];
 
+  const themeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (themeTimerRef.current) clearTimeout(themeTimerRef.current);
+    };
+  }, []);
+
   // Apply Table Theme
   const handleApplyTheme = (styleItem: typeof tableStyles[0]) => {
     setSelectedStyle(styleItem.id);
@@ -231,7 +239,8 @@ export const TableEditSidebar: React.FC<TableEditSidebarProps> = ({
       editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
     }
 
-    setTimeout(() => {
+    if (themeTimerRef.current) clearTimeout(themeTimerRef.current);
+    themeTimerRef.current = setTimeout(() => {
       const proseMirrorDom = editor.view.dom;
       const tables = proseMirrorDom.querySelectorAll('table');
       if (tables.length > 0) {

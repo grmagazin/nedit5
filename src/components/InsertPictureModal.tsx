@@ -19,6 +19,9 @@ import {
   Info,
 } from 'lucide-react';
 import { compressImageToDataUrl } from '../utils/imageCompressor';
+import { asyncGetCache, asyncPutCache, asyncDeleteCache } from '../utils/indexedDbStorage';
+import { OFFLINE_SAMPLE_IMAGES } from '../utils/offlineSampleAssets';
+import { escapeHtmlText, sanitizeUrl } from '../utils/htmlSanitizer';
 
 export interface StoredLibraryImage {
   id: string;
@@ -40,9 +43,9 @@ interface InsertPictureModalProps {
   onNotify?: (msg: string) => void;
 }
 
-const STORAGE_KEY_IMAGE_LIB = 'wordpad_image_library';
+const IMAGE_LIB_KEY = 'wordpad_image_library';
 
-// Curated royalty-free sample illustrations and high quality photos
+// Curated 100% offline sample illustrations (zero external CDN requests)
 const SAMPLE_ILLUSTRATIONS: Array<{
   id: string;
   title: string;
@@ -55,9 +58,9 @@ const SAMPLE_ILLUSTRATIONS: Array<{
     id: 'sample-office-workspace',
     title: 'Modern Executive Workspace',
     category: 'Business',
-    alt: 'Clean minimalist office workspace with modern laptop, notebook and coffee',
+    alt: 'Minimalist office workspace illustration with laptop and notes',
     caption: 'Modern workspace setup for executive documentation',
-    url: 'https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1000&q=80',
+    url: OFFLINE_SAMPLE_IMAGES.office,
   },
   {
     id: 'sample-analytics-dashboard',
@@ -65,7 +68,7 @@ const SAMPLE_ILLUSTRATIONS: Array<{
     category: 'Analytics',
     alt: 'Financial analytics chart with upward trend curves and growth metrics',
     caption: 'Quarterly performance metrics and business growth indicators',
-    url: 'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=1000&q=80',
+    url: OFFLINE_SAMPLE_IMAGES.analytics,
   },
   {
     id: 'sample-code-tech',
@@ -73,15 +76,15 @@ const SAMPLE_ILLUSTRATIONS: Array<{
     category: 'Tech',
     alt: 'Screen displaying clean code syntax and software engineering project',
     caption: 'Architecture blueprint and system implementation code',
-    url: 'https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1000&q=80',
+    url: OFFLINE_SAMPLE_IMAGES.code,
   },
   {
     id: 'sample-team-meeting',
     title: 'Strategic Collaboration & Teamwork',
     category: 'Business',
-    alt: 'Creative team collaborating around a conference table with documents',
+    alt: 'Team collaboration graphic with linked stakeholder roles',
     caption: 'Cross-functional team alignment on key deliverables',
-    url: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1000&q=80',
+    url: OFFLINE_SAMPLE_IMAGES.team,
   },
   {
     id: 'sample-minimal-architecture',
@@ -89,7 +92,7 @@ const SAMPLE_ILLUSTRATIONS: Array<{
     category: 'Design',
     alt: 'Abstract geometrical architectural lines with blue sky background',
     caption: 'Architectural perspectives and modern design symmetry',
-    url: 'https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=1000&q=80',
+    url: OFFLINE_SAMPLE_IMAGES.architecture,
   },
   {
     id: 'sample-nature-mountain',
@@ -97,23 +100,23 @@ const SAMPLE_ILLUSTRATIONS: Array<{
     category: 'Nature',
     alt: 'Panoramic mountain peaks at golden hour with serene atmosphere',
     caption: 'Natural landscape and environmental harmony',
-    url: 'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1000&q=80',
+    url: OFFLINE_SAMPLE_IMAGES.nature,
   },
   {
     id: 'sample-creative-design',
     title: 'Creative Typography & Palette',
     category: 'Design',
-    alt: 'Graphic designer color swatch books and layout drafts',
+    alt: 'Graphic designer color palette swatches and layout blocks',
     caption: 'Visual branding system and creative typography hierarchy',
-    url: 'https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=1000&q=80',
+    url: OFFLINE_SAMPLE_IMAGES.design,
   },
   {
     id: 'sample-cloud-datacenter',
     title: 'Cloud Infrastructure & Servers',
     category: 'Tech',
-    alt: 'High-tech server rack lighting in enterprise data center',
+    alt: 'Server rack architecture in enterprise data center',
     caption: 'Cloud infrastructure hosting high-availability services',
-    url: 'https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=1000&q=80',
+    url: OFFLINE_SAMPLE_IMAGES.datacenter,
   },
 ];
 
@@ -154,27 +157,48 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
   const [clipboardStatus, setClipboardStatus] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const [libraryImages, setLibraryImages] = useState<StoredLibraryImage[]>([]);
+  const [confirmClearLibrary, setConfirmClearLibrary] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dropzoneRef = useRef<HTMLDivElement | null>(null);
+  const clipboardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Load saved images from local storage
-  const loadLibrary = useCallback(() => {
+  useEffect(() => {
+    return () => {
+      if (clipboardTimerRef.current) clearTimeout(clipboardTimerRef.current);
+    };
+  }, []);
+
+  // Load saved images from IndexedDB (with one-time migration from legacy localStorage)
+  const loadLibrary = useCallback(async () => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY_IMAGE_LIB);
+      const cached = await asyncGetCache<StoredLibraryImage[]>(IMAGE_LIB_KEY);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setLibraryImages(cached);
+        return;
+      }
+
+      const raw = localStorage.getItem(IMAGE_LIB_KEY);
       if (raw) {
-        setLibraryImages(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const limited = parsed.slice(0, 12);
+          setLibraryImages(limited);
+          await asyncPutCache(IMAGE_LIB_KEY, limited);
+        }
+        localStorage.removeItem(IMAGE_LIB_KEY);
       } else {
         setLibraryImages([]);
       }
-    } catch (e) {
-      console.warn('Failed to load image library from localStorage:', e);
+    } catch {
+      setLibraryImages([]);
     }
   }, []);
 
   useEffect(() => {
     if (isOpen) {
-      loadLibrary();
+      setConfirmClearLibrary(false);
+      void loadLibrary();
     }
   }, [isOpen, loadLibrary]);
 
@@ -334,7 +358,8 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
           handleFileSelect(file);
           setActiveTab('device');
           setClipboardStatus('Pasted image from clipboard!');
-          setTimeout(() => setClipboardStatus(null), 3000);
+          if (clipboardTimerRef.current) clearTimeout(clipboardTimerRef.current);
+          clipboardTimerRef.current = setTimeout(() => setClipboardStatus(null), 3000);
           break;
         }
       }
@@ -366,7 +391,8 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
             handleFileSelect(file);
             setActiveTab('device');
             setClipboardStatus('Successfully imported image from clipboard!');
-            setTimeout(() => setClipboardStatus(null), 3000);
+            if (clipboardTimerRef.current) clearTimeout(clipboardTimerRef.current);
+            clipboardTimerRef.current = setTimeout(() => setClipboardStatus(null), 3000);
             return;
           }
         }
@@ -377,14 +403,22 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
     }
   };
 
-  // Fetch URL and convert to Base64
+  // Fetch URL and convert to Base64 (with AbortController offline timeout)
   const handleFetchUrl = async () => {
-    if (!urlInput.trim()) return;
+    const cleanUrl = sanitizeUrl(urlInput.trim(), true);
+    if (!cleanUrl || cleanUrl === '#') {
+      setErrorMessage('Please enter a valid http://, https://, or data:image/ URL.');
+      return;
+    }
     setIsProcessing(true);
     setErrorMessage(null);
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 7000);
+
     try {
-      const response = await fetch(urlInput.trim(), { mode: 'cors' });
+      const response = await fetch(cleanUrl, { mode: 'cors', signal: controller.signal });
+      clearTimeout(timeoutId);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const blob = await response.blob();
       const reader = new FileReader();
@@ -398,6 +432,7 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
       };
       reader.readAsDataURL(blob);
     } catch (err: any) {
+      clearTimeout(timeoutId);
       // CORS fallback: load directly via Image object
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -444,23 +479,22 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
     setActiveTab('device');
   };
 
-  // Insert image into TipTap editor & optionally save to library
-  const handleInsertIntoDocument = () => {
-    const finalSrc = processedDataUrl || selectedImageSrc;
-    if (!finalSrc || !editor) return;
+  // Insert image into TipTap editor & optionally save to IndexedDB library
+  const handleInsertIntoDocument = async () => {
+    const finalSrc = sanitizeUrl(processedDataUrl || selectedImageSrc, true);
+    if (!finalSrc || finalSrc === '#' || !editor) return;
 
     const safeAlt = altText.trim() || originalName || 'Document picture';
     const safeCaption = caption.trim();
 
     if (safeCaption) {
-      // Rich container with picture and caption
       editor
         .chain()
         .focus()
         .insertContent(
           `<div class="word-image-container" style="text-align: center; margin: 18px 0; display: block;">` +
-            `<img src="${finalSrc}" alt="${safeAlt}" style="max-width: 100%; height: auto; border-radius: 4px; display: inline-block; box-shadow: 0 2px 10px rgba(0,0,0,0.06);" />` +
-            `<p class="word-image-caption" style="font-size: 11px; color: #64748b; font-style: italic; margin-top: 6px; text-align: center;">${safeCaption}</p>` +
+            `<img src="${escapeHtmlText(finalSrc)}" alt="${escapeHtmlText(safeAlt)}" style="max-width: 100%; height: auto; border-radius: 4px; display: inline-block; box-shadow: 0 2px 10px rgba(0,0,0,0.06);" />` +
+            `<p class="word-image-caption" style="font-size: 11px; color: #64748b; font-style: italic; margin-top: 6px; text-align: center;">${escapeHtmlText(safeCaption)}</p>` +
           `</div><p></p>`
         )
         .run();
@@ -475,12 +509,11 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
         .run();
     }
 
-    // Save to local storage library if checked
+    // Save to IndexedDB library if checked (keeping localStorage tiny)
     if (saveToLibrary && finalSrc.startsWith('data:')) {
       try {
-        const currentLib: StoredLibraryImage[] = JSON.parse(
-          localStorage.getItem(STORAGE_KEY_IMAGE_LIB) || '[]'
-        );
+        const existing = await asyncGetCache<StoredLibraryImage[]>(IMAGE_LIB_KEY);
+        const currentLib = Array.isArray(existing) ? existing : libraryImages;
         const newEntry: StoredLibraryImage = {
           id: `img-${Date.now()}`,
           name: originalName || 'Saved Image',
@@ -494,12 +527,12 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
           caption: safeCaption,
         };
 
-        // Limit library to latest 8 items to respect localStorage limits (~5MB)
-        const updatedLib = [newEntry, ...currentLib.filter((x) => x.id !== newEntry.id)].slice(0, 8);
-        localStorage.setItem(STORAGE_KEY_IMAGE_LIB, JSON.stringify(updatedLib));
+        const updatedLib = [newEntry, ...currentLib.filter((x) => x.id !== newEntry.id)].slice(0, 12);
+        await asyncPutCache(IMAGE_LIB_KEY, updatedLib);
+        localStorage.removeItem(IMAGE_LIB_KEY);
         setLibraryImages(updatedLib);
       } catch (e) {
-        console.warn('LocalStorage limit reached for image library:', e);
+        console.warn('IndexedDB image library save warning:', e);
       }
     }
 
@@ -510,13 +543,13 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
     onClose();
   };
 
-  // Delete an image from local storage library
-  const handleDeleteFromLibrary = (id: string, e: React.MouseEvent) => {
+  // Delete an image from IndexedDB library
+  const handleDeleteFromLibrary = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
       const updated = libraryImages.filter((item) => item.id !== id);
       setLibraryImages(updated);
-      localStorage.setItem(STORAGE_KEY_IMAGE_LIB, JSON.stringify(updated));
+      await asyncPutCache(IMAGE_LIB_KEY, updated);
     } catch (err) {
       console.warn('Failed to update library:', err);
     }
@@ -938,7 +971,7 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
                     type="url"
                     value={urlInput}
                     onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder="https://images.unsplash.com/photo-..."
+                    placeholder="https://example.com/image.png"
                     className="flex-1 text-xs px-3 py-2 border border-neutral-300 rounded focus:outline-none focus:ring-1 focus:ring-[#185abd]"
                   />
                   <button
@@ -951,18 +984,18 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
                   </button>
                 </div>
                 <p className="text-[11px] text-neutral-400">
-                  Direct image links (HTTPS) will be fetched and converted into self-contained Base64 for offline portability.
+                  Direct image links (HTTPS) or offline sample assets can be loaded into self-contained Base64 / SVG for offline portability.
                 </p>
               </div>
 
-              {/* Quick URL presets */}
+              {/* Quick Offline Sample Presets */}
               <div className="bg-neutral-50 rounded-lg p-3 border border-neutral-200 space-y-2">
-                <span className="text-[11px] font-semibold text-neutral-600 block">Quick Preset URLs:</span>
+                <span className="text-[11px] font-semibold text-neutral-600 block">Quick Offline Preset Artwork:</span>
                 <div className="flex flex-wrap gap-2 text-xs">
                   {[
-                    { label: 'Office Desk', url: 'https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=800&q=80' },
-                    { label: 'Analytics Chart', url: 'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=800&q=80' },
-                    { label: 'Technology', url: 'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=800&q=80' },
+                    { label: 'Office Desk', url: OFFLINE_SAMPLE_IMAGES.office },
+                    { label: 'Analytics Chart', url: OFFLINE_SAMPLE_IMAGES.analytics },
+                    { label: 'Technology', url: OFFLINE_SAMPLE_IMAGES.code },
                   ].map((p) => (
                     <button
                       key={p.label}
@@ -1018,21 +1051,41 @@ export const InsertPictureModal: React.FC<InsertPictureModalProps> = ({
             <div className="space-y-4">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-neutral-500">
-                  {libraryImages.length} images stored locally in your browser
+                  {libraryImages.length} images stored locally in IndexedDB
                 </span>
                 {libraryImages.length > 0 && (
-                  <button
-                    onClick={() => {
-                      if (confirm('Clear all stored images from your browser storage?')) {
-                        localStorage.removeItem(STORAGE_KEY_IMAGE_LIB);
-                        setLibraryImages([]);
-                      }
-                    }}
-                    className="text-red-600 hover:text-red-800 font-semibold cursor-pointer flex items-center space-x-1"
-                  >
-                    <Trash2 size={13} />
-                    <span>Clear Library</span>
-                  </button>
+                  confirmClearLibrary ? (
+                    <div className="flex items-center space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearLibrary(false)}
+                        className="px-2 py-0.5 border border-neutral-300 rounded text-neutral-600 hover:bg-neutral-100 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await asyncDeleteCache(IMAGE_LIB_KEY);
+                          localStorage.removeItem(IMAGE_LIB_KEY);
+                          setLibraryImages([]);
+                          setConfirmClearLibrary(false);
+                        }}
+                        className="px-2 py-0.5 bg-red-600 hover:bg-red-700 text-white rounded font-semibold cursor-pointer"
+                      >
+                        Confirm Clear
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearLibrary(true)}
+                      className="text-red-600 hover:text-red-800 font-semibold cursor-pointer flex items-center space-x-1"
+                    >
+                      <Trash2 size={13} />
+                      <span>Clear Library</span>
+                    </button>
+                  )
                 )}
               </div>
 

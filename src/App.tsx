@@ -41,6 +41,7 @@ import {
   CustomImage,
 } from './extensions/customExtensions';
 import { MathInline, MathBlock } from './extensions/mathExtension';
+import { SpellCheckHighlight } from './extensions/SpellCheckHighlight';
 import {
   CopiedWordFormat,
   copyFormatFromEditor,
@@ -75,8 +76,16 @@ import {
   asyncSaveDocumentSettings,
   asyncLoadDocumentSettings,
   clearStorageCache,
+  saveLocalContentSnapshot,
+  cleanAllLocalDocumentCaches,
 } from './utils/indexedDbStorage';
+import { openExternalUrlSafe } from './utils/externalLink';
 import { safeLazy, LazyModuleBoundary } from './utils/safeLazyLoad';
+import { EditorErrorBoundary } from './components/EditorErrorBoundary';
+import {
+  normalizeLoadedDocumentSettings,
+  normalizeThemeSettingsPatch,
+} from './utils/themeUtils';
 
 const FindReplaceModal = safeLazy(
   () => import('./components/FindReplaceModal').then((m) => ({ default: m.FindReplaceModal })),
@@ -194,15 +203,18 @@ export default function App() {
   const [isSaved, setIsSaved] = useState(true);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'failed'>('saved');
   const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
-  const lastSavedNodeSizeRef = useRef<number>(0);
-  const lastSavedContentLengthRef = useRef<number>(0);
+  const pendingDocRevisionRef = useRef<number>(0);
+  const lastSavedRevisionRef = useRef<number>(0);
   const lastAutoSaveTimestampRef = useRef<number>(Date.now());
   const [backstageInitialTab, setBackstageInitialTab] = useState<BackstageTab>('info');
   const [showCommentsPanel, setShowCommentsPanel] = useState(false);
   const [comments, setComments] = useState<DocumentComment[]>(() => {
     try {
       const raw = localStorage.getItem('wordpad_document_comments');
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
     } catch {
       // fallback
     }
@@ -301,9 +313,11 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEY_SETTINGS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.headerPageTotal === 44) parsed.headerPageTotal = 1;
-        if (parsed.footerPageTotal === 44) parsed.footerPageTotal = 1;
-        return { ...defaultMeta, ...parsed };
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (parsed.headerPageTotal === 44) parsed.headerPageTotal = 1;
+          if (parsed.footerPageTotal === 44) parsed.footerPageTotal = 1;
+          return normalizeLoadedDocumentSettings({ ...defaultMeta, ...parsed } as DocumentSettings);
+        }
       }
     } catch {
       // ignore
@@ -409,6 +423,8 @@ export default function App() {
   // Timer refs for smart debouncing
   const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
   const heavyStatsTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const autoCorrectTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const pageCalcTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   // 1. Fast, instant character & word count on every keystroke
   const updateLightStats = useCallback((editorInstance: any) => {
@@ -483,18 +499,15 @@ export default function App() {
   // Settings ref to access current mode inside callbacks without stale closures
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const spellManagerRef = useRef<typeof import('./utils/spellHighlightManager') | null>(null);
+  const isHydratingFromStorageRef = useRef(false);
+  const pendingSettingsRevisionRef = useRef<number>(0);
 
-  // Persist settings
+  // Persist settings and keep themeMode / pageColor synchronized
   const handleUpdateSettings = useCallback((newPartial: Partial<DocumentSettings>) => {
+    pendingSettingsRevisionRef.current += 1;
     setSettings((prev) => {
-      const updatedPartial: Partial<DocumentSettings> = { ...newPartial };
-      if (updatedPartial.themeMode && updatedPartial.isDarkMode === undefined) {
-        updatedPartial.isDarkMode =
-          updatedPartial.themeMode === 'canvasDark' || updatedPartial.themeMode === 'fullDark';
-      } else if (updatedPartial.isDarkMode !== undefined && !updatedPartial.themeMode) {
-        updatedPartial.themeMode = updatedPartial.isDarkMode ? 'fullDark' : 'light';
-      }
-
+      const updatedPartial = normalizeThemeSettingsPatch(prev, newPartial);
       const next = { ...prev, ...updatedPartial };
       if (next.themeMode) {
         try {
@@ -567,6 +580,7 @@ export default function App() {
       MathInline,
       MathBlock,
       CharacterCount,
+      SpellCheckHighlight,
     ],
     content: (() => {
       try {
@@ -697,7 +711,7 @@ export default function App() {
               const targetAttr = link.getAttribute('target');
               const fullUrl = href.startsWith('http://') || href.startsWith('https://') ? href : `https://${href}`;
               if (targetAttr === '_blank') {
-                window.open(fullUrl, '_blank', 'noopener,noreferrer');
+                openExternalUrlSafe(fullUrl);
               } else {
                 window.location.href = fullUrl;
               }
@@ -738,7 +752,31 @@ export default function App() {
       // 1. Instant light stats + 400ms deferred heavy stats
       scheduleStatsUpdate(ed, false);
 
-      // 2. High-performance, async Auto-save with dirty checking & max-wait
+      // Skip dirtying/autosave churn while hydrating startup content from local storage
+      if (isHydratingFromStorageRef.current) {
+        return;
+      }
+
+      // 2. Lazy Spell Check v2 background re-check ONLY when user has Spell Check v2 open
+      if (settingsRef.current.showSpellCheckPane) {
+        if (spellManagerRef.current) {
+          spellManagerRef.current.scheduleBackgroundSpellCheck(ed, 1300);
+        } else {
+          import('./utils/spellHighlightManager')
+            .then((mod) => {
+              spellManagerRef.current = mod;
+              if (settingsRef.current.showSpellCheckPane) {
+                mod.scheduleBackgroundSpellCheck(ed, 1300);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+
+      // 3. High-performance, async Auto-save with exact revision tracking & max-wait
+      pendingDocRevisionRef.current += 1;
+      const updateRevision = pendingDocRevisionRef.current;
+
       if (autoSaveEnabledRef.current) {
         setSaveStatus('saving');
         setIsSaved(false);
@@ -749,14 +787,10 @@ export default function App() {
 
         const flushSave = async () => {
           if (ed.isDestroyed) return;
-          const currentSize = ed.state.doc.nodeSize;
-          const textLength = ed.state.doc.content.size;
+          const targetRevision = pendingDocRevisionRef.current;
 
-          // Substantive change check: If doc structure & length didn't change, skip expensive serialization
-          if (
-            currentSize === lastSavedNodeSizeRef.current &&
-            textLength === lastSavedContentLengthRef.current
-          ) {
+          // Skip only if no new document transactions occurred since the last persisted revision
+          if (targetRevision === lastSavedRevisionRef.current) {
             setSaveStatus('saved');
             setIsSaved(true);
             return;
@@ -766,8 +800,7 @@ export default function App() {
             const html = ed.getHTML();
             const success = await asyncSaveDocumentContent(html);
             if (success) {
-              lastSavedNodeSizeRef.current = currentSize;
-              lastSavedContentLengthRef.current = textLength;
+              lastSavedRevisionRef.current = targetRevision;
               lastAutoSaveTimestampRef.current = Date.now();
               setSaveStatus('saved');
               setIsSaved(true);
@@ -784,7 +817,7 @@ export default function App() {
         };
 
         // If continuous typing exceeded 12s without pause, flush save immediately
-        if (Date.now() - lastAutoSaveTimestampRef.current > 12000) {
+        if (Date.now() - lastAutoSaveTimestampRef.current > 12000 && updateRevision > lastSavedRevisionRef.current) {
           flushSave();
         } else {
           autoSaveTimerRef.current = setTimeout(flushSave, 1500);
@@ -800,14 +833,39 @@ export default function App() {
     },
   });
 
+  // Smart lazy activation / deactivation of Spell Check v2 highlighter & context menu
+  useEffect(() => {
+    let cancelled = false;
+    if (settings.showSpellCheckPane) {
+      import('./utils/spellHighlightManager')
+        .then((mod) => {
+          if (cancelled) return;
+          spellManagerRef.current = mod;
+          mod.activateSpellChecker();
+        })
+        .catch(() => {});
+    } else if (spellManagerRef.current) {
+      spellManagerRef.current.deactivateSpellChecker(editor);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [editor, settings.showSpellCheckPane]);
+
   // Flush pending auto-save immediately if user closes or reloads page
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (autoSaveTimerRef.current && editor && !editor.isDestroyed && autoSaveEnabledRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        try {
-          localStorage.setItem(STORAGE_KEY_CONTENT, editor.getHTML());
-        } catch {}
+      if (
+        editor &&
+        !editor.isDestroyed &&
+        autoSaveEnabledRef.current &&
+        pendingDocRevisionRef.current !== lastSavedRevisionRef.current
+      ) {
+        if (autoSaveTimerRef.current) {
+          clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        saveLocalContentSnapshot(editor.getHTML());
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
@@ -815,6 +873,9 @@ export default function App() {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
       if (heavyStatsTimerRef.current) clearTimeout(heavyStatsTimerRef.current);
+      if (autoCorrectTimerRef.current) clearTimeout(autoCorrectTimerRef.current);
+      if (pageCalcTimerRef.current) clearTimeout(pageCalcTimerRef.current);
+      spellManagerRef.current?.deactivateSpellChecker(editor);
     };
   }, [editor]);
 
@@ -846,21 +907,40 @@ export default function App() {
     };
   }, [handleUpdateSettings]);
 
-  // Startup sync: Load document content & settings asynchronously from IndexedDB
+  // Startup sync: Load document content & settings asynchronously from IndexedDB (or newer local unload snapshot)
   useEffect(() => {
+    let cancelled = false;
     asyncLoadDocumentContent().then((content) => {
-      if (content && content.trim() !== '' && editor && !editor.isDestroyed) {
-        if (editor.getHTML() !== content) {
+      if (
+        cancelled ||
+        !editor ||
+        editor.isDestroyed ||
+        pendingDocRevisionRef.current > 0
+      ) {
+        return;
+      }
+      if (content && content.trim() !== '' && editor.getHTML() !== content) {
+        isHydratingFromStorageRef.current = true;
+        try {
           editor.commands.setContent(content);
+        } finally {
+          isHydratingFromStorageRef.current = false;
         }
+        lastSavedRevisionRef.current = pendingDocRevisionRef.current;
+        setIsSaved(true);
+        setSaveStatus('saved');
+        scheduleStatsUpdate(editor, true);
       }
     });
     asyncLoadDocumentSettings().then((savedSettings) => {
-      if (savedSettings) {
-        setSettings((prev) => ({ ...prev, ...savedSettings }));
+      if (!cancelled && savedSettings && pendingSettingsRevisionRef.current === 0) {
+        setSettings((prev) => normalizeLoadedDocumentSettings({ ...prev, ...savedSettings }));
       }
     });
-  }, [editor]);
+    return () => {
+      cancelled = true;
+    };
+  }, [editor, scheduleStatsUpdate]);
 
   // Smart Format Painter State (In-Memory, strictly avoiding clipboard)
   const [formatPainter, setFormatPainter] = useState<CopiedWordFormat | null>(null);
@@ -972,8 +1052,8 @@ export default function App() {
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
-        // Scan newly completed paragraph
-        setTimeout(() => {
+        if (autoCorrectTimerRef.current) clearTimeout(autoCorrectTimerRef.current);
+        autoCorrectTimerRef.current = setTimeout(() => {
           if (!editor.isDestroyed) {
             const found = scanCompletedParagraph(editor);
             if (found.length > 0) {
@@ -982,12 +1062,12 @@ export default function App() {
           }
         }, 25);
       } else if (e.key === ' ' || e.key === 'Space') {
-        // Scan newly completed sentence if preceded by punctuation
         const { from } = editor.state.selection;
         if (from > 1) {
           const charBefore = editor.state.doc.textBetween(Math.max(0, from - 1), from);
           if (charBefore === '.' || charBefore === '!' || charBefore === '?') {
-            setTimeout(() => {
+            if (autoCorrectTimerRef.current) clearTimeout(autoCorrectTimerRef.current);
+            autoCorrectTimerRef.current = setTimeout(() => {
               if (!editor.isDestroyed) {
                 const found = scanCompletedSentence(editor);
                 if (found.length > 0) {
@@ -1004,16 +1084,22 @@ export default function App() {
 
     return () => {
       dom.removeEventListener('keydown', handleKeyDown);
+      if (autoCorrectTimerRef.current) {
+        clearTimeout(autoCorrectTimerRef.current);
+        autoCorrectTimerRef.current = null;
+      }
     };
   }, [editor, autoCorrectEnabled]);
 
   const handleSaveToLocalStorage = useCallback(async () => {
     if (!editor) return;
     setSaveStatus('saving');
+    const targetRevision = pendingDocRevisionRef.current;
     try {
       const html = editor.getHTML();
       await asyncSaveDocumentContent(html);
       await asyncSaveDocumentSettings(settings);
+      lastSavedRevisionRef.current = targetRevision;
       setIsSaved(true);
       setSaveStatus('saved');
       setSaveErrorMessage(null);
@@ -1045,9 +1131,11 @@ export default function App() {
   const handleRetrySave = useCallback(async () => {
     if (!editor || editor.isDestroyed) return;
     setSaveStatus('saving');
+    const targetRevision = pendingDocRevisionRef.current;
     try {
       await asyncSaveDocumentContent(editor.getHTML());
       await asyncSaveDocumentSettings(settings);
+      lastSavedRevisionRef.current = targetRevision;
       setSaveStatus('saved');
       setIsSaved(true);
       setSaveErrorMessage(null);
@@ -1076,30 +1164,17 @@ export default function App() {
     const next = current === 'auto' ? 'manual' : 'auto';
     handleUpdateSettings({ pageCalcMode: next });
     if (next === 'auto') {
-      setTimeout(() => {
+      if (pageCalcTimerRef.current) clearTimeout(pageCalcTimerRef.current);
+      pageCalcTimerRef.current = setTimeout(() => {
         handleRecalculatePages();
       }, 50);
     }
   }, [settings.pageCalcMode, totalPagesCount, handleUpdateSettings, handleRecalculatePages]);
 
-  const handleCleanLocalStorage = useCallback(() => {
+  const handleCleanLocalStorage = useCallback(async () => {
     try {
-      const keysToRemove = [
-        STORAGE_KEY_CONTENT,
-        STORAGE_KEY_SETTINGS,
-        'word_doc_snapshots',
-        'wordpad_json_backup_cache',
-        'wordpad_markdown_cache',
-        'wordpad_image_library',
-        'wordpad_recent_symbols',
-      ];
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const k = localStorage.key(i);
-        if (k && (k.startsWith('wordpad_') || k.startsWith('word_'))) {
-          localStorage.removeItem(k);
-        }
-      }
-      keysToRemove.forEach((k) => localStorage.removeItem(k));
+      cleanAllLocalDocumentCaches();
+      await clearStorageCache();
       setIsSaved(false);
     } catch {
       // ignore
@@ -1268,6 +1343,7 @@ export default function App() {
       )}
 
       {/* Main Workspace Body: Navigation Pane + Document Canvas */}
+      <EditorErrorBoundary>
       <div className="flex-1 flex overflow-hidden relative z-0" style={{ position: 'relative', zIndex: 0 }}>
         {settings.showNavigationPane && (
           <LazyModuleBoundary
@@ -1472,13 +1548,13 @@ export default function App() {
           </LazyModuleBoundary>
         )}
 
-        {/* Spell API Right Toolbar (Toggled via Spell API button in Review tab) */}
+        {/* Spell Check v2 Right Toolbar (Toggled via Spell Check v2 button in Review tab) */}
         {settings.showSpellCheckPane && (
           <LazyModuleBoundary
             moduleName="SpellCheckSidebar"
             onClose={() => handleUpdateSettings({ showSpellCheckPane: false })}
             variant="sidebar"
-            fallbackTitle="Spell Check API"
+            fallbackTitle="Spell Check v2"
           >
             <Suspense fallback={<SidebarLoadingFallback />}>
               <SpellCheckSidebar
@@ -1585,6 +1661,7 @@ export default function App() {
           </LazyModuleBoundary>
         )}
       </div>
+      </EditorErrorBoundary>
 
       {/* Table Context Bar (Floats when selection is inside a table) */}
       <TableContextMenu
@@ -1669,6 +1746,7 @@ export default function App() {
               onToggleAutoSave={handleToggleAutoSave}
               onCleanLocalStorage={handleCleanLocalStorage}
               initialTab={backstageInitialTab}
+              totalPages={totalPagesCount}
             />
           </Suspense>
         </LazyModuleBoundary>,

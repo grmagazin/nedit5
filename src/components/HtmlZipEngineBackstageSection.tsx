@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings } from '../types';
+import { escapeHtmlText, sanitizeImportedHtml } from '../utils/htmlSanitizer';
 import {
   exportHtmlZipPackage,
   parseHtmlZipPackage,
@@ -11,6 +12,7 @@ import {
   sanitizeProjectName,
   HtmlZipInspectionResult,
 } from '../utils/htmlZipHandler';
+import { printEngineDocumentation } from '../utils/printEngineDocs';
 import {
   FolderArchive,
   Download,
@@ -67,11 +69,22 @@ export const HtmlZipEngineBackstageSection: React.FC<HtmlZipEngineBackstageSecti
   const [lastGeneratedBlob, setLastGeneratedBlob] = useState<Blob | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const notify = (msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 4000);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => setStatusMessage(null), 4000);
   };
 
   // Load initial local cache on mount
@@ -82,37 +95,42 @@ export const HtmlZipEngineBackstageSection: React.FC<HtmlZipEngineBackstageSecti
     }
   }, []);
 
-  // Update iframe preview content when inspectResult changes or view changes
-  useEffect(() => {
-    if (inspectorView === 'preview' && previewIframeRef.current && inspectResult?.rawHtml) {
-      const doc = previewIframeRef.current.contentDocument;
-      if (doc) {
-        doc.open();
-        // For the preview iframe, if images have data URLs in editorHtml, we can render the standalone HTML with images intact
-        const parser = new DOMParser();
-        const fullDoc = parser.parseFromString(inspectResult.rawHtml, 'text/html');
+  const previewSrcDoc = useMemo(() => {
+    if (!inspectResult?.rawHtml) return '';
+    const parser = new DOMParser();
+    const fullDoc = parser.parseFromString(inspectResult.rawHtml, 'text/html');
 
-        // Replace relative image sources with their in-memory data URLs for live preview
-        const mediaMap = new Map<string, string>();
-        inspectResult.media.forEach((m) => {
-          mediaMap.set(m.relativePath, m.dataUrl);
-          mediaMap.set(m.name, m.dataUrl);
-          mediaMap.set(`images/${m.name}`, m.dataUrl);
-        });
+    const mediaMap = new Map<string, string>();
+    inspectResult.media.forEach((m) => {
+      mediaMap.set(m.relativePath, m.dataUrl);
+      mediaMap.set(m.name, m.dataUrl);
+      mediaMap.set(`images/${m.name}`, m.dataUrl);
+    });
 
-        const imgs = Array.from(fullDoc.querySelectorAll('img'));
-        for (const img of imgs) {
-          const src = img.getAttribute('src');
-          if (src && mediaMap.has(src)) {
-            img.setAttribute('src', mediaMap.get(src)!);
-          }
-        }
-
-        doc.write(fullDoc.documentElement.outerHTML);
-        doc.close();
+    const imgs = Array.from(fullDoc.querySelectorAll('img'));
+    for (const img of imgs) {
+      const src = img.getAttribute('src');
+      if (src && mediaMap.has(src)) {
+        img.setAttribute('src', mediaMap.get(src)!);
       }
     }
-  }, [inspectorView, inspectResult]);
+
+    const safeTitle = escapeHtmlText(fullDoc.title || inspectResult.projectName || 'HTML ZIP Preview');
+    const safeStyles = Array.from(fullDoc.querySelectorAll('style'))
+      .map((s) => (s.textContent || '').replace(/<\/style/gi, '').replace(/@import/gi, ''))
+      .join('\n');
+    const safeBody = sanitizeImportedHtml(fullDoc.body ? fullDoc.body.innerHTML : inspectResult.rawHtml);
+
+    return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>${safeTitle}</title>
+  <style>${safeStyles}</style>
+</head>
+<body>${safeBody}</body>
+</html>`;
+  }, [inspectResult]);
 
   // Upload and parse user HTML ZIP package
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -216,7 +234,8 @@ export const HtmlZipEngineBackstageSection: React.FC<HtmlZipEngineBackstageSecti
       onUpdateSettings({ title: inspectResult.projectName });
     }
     notify('Loaded HTML content and images directly into document editor!');
-    setTimeout(() => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
       onClose();
     }, 1200);
   };
@@ -301,7 +320,8 @@ export const HtmlZipEngineBackstageSection: React.FC<HtmlZipEngineBackstageSecti
     if (!inspectResult?.rawHtml) return;
     navigator.clipboard.writeText(inspectResult.rawHtml);
     setCopiedSnippet(true);
-    setTimeout(() => setCopiedSnippet(false), 2500);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedSnippet(false), 2500);
   };
 
   const handleRestoreFromCache = () => {
@@ -353,13 +373,24 @@ export const HtmlZipEngineBackstageSection: React.FC<HtmlZipEngineBackstageSecti
           </div>
         </div>
 
-        <button
-          onClick={onClose}
-          className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
-          title="Close & Return to Document"
-        >
-          <X size={20} />
-        </button>
+        <div className="flex items-center space-x-2 engine-no-print">
+          <button
+            onClick={() => printEngineDocumentation('HTML + Images ZIP Engine Documentation')}
+            className="px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white border border-white/30 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
+            title="Print Engine Documentation"
+          >
+            <Printer size={14} />
+            <span>Print Docs</span>
+          </button>
+
+          <button
+            onClick={onClose}
+            className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+            title="Close & Return to Document"
+          >
+            <X size={20} />
+          </button>
+        </div>
       </div>
 
       {/* 2. SUB-NAVIGATION TABS */}
@@ -735,10 +766,10 @@ export const HtmlZipEngineBackstageSection: React.FC<HtmlZipEngineBackstageSecti
                     </div>
                     <div className="border border-neutral-300 rounded-lg overflow-hidden bg-white shadow-inner h-[500px]">
                       <iframe
-                        ref={previewIframeRef}
                         title="Standalone Browser Preview"
                         className="w-full h-full border-none"
-                        sandbox="allow-same-origin"
+                        sandbox=""
+                        srcDoc={previewSrcDoc}
                       />
                     </div>
                   </div>

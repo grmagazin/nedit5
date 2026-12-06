@@ -13,6 +13,12 @@ import {
   STORAGE_KEY_SETTINGS,
 } from '../utils/documentTemplates';
 import {
+  asyncSaveDocumentContent,
+  asyncSaveDocumentSettings,
+  saveLocalContentSnapshot,
+} from '../utils/indexedDbStorage';
+import { getDefaultPageColorForTheme, resolveThemeMode } from '../utils/themeUtils';
+import {
   FilePlus,
   Download,
   Upload,
@@ -49,6 +55,7 @@ export const NewDocumentSection: React.FC<NewDocumentSectionProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Modal for "Save Current Document as Template"
   const [showSaveModal, setShowSaveModal] = useState<boolean>(false);
@@ -63,6 +70,15 @@ export const NewDocumentSection: React.FC<NewDocumentSectionProps> = ({
   );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    };
+  }, []);
 
   // Load custom templates on mount
   useEffect(() => {
@@ -71,12 +87,14 @@ export const NewDocumentSection: React.FC<NewDocumentSectionProps> = ({
 
   const notify = (msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 3500);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => setStatusMessage(null), 3500);
   };
 
   const notifyError = (msg: string) => {
     setErrorMessage(msg);
-    setTimeout(() => setErrorMessage(null), 4000);
+    if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = setTimeout(() => setErrorMessage(null), 4000);
   };
 
   // Combine built-in templates with custom templates
@@ -107,28 +125,29 @@ export const NewDocumentSection: React.FC<NewDocumentSectionProps> = ({
 
     if (template.id === 'blank') {
       editor.commands.setContent('<p></p>');
+      const activeThemeMode = resolveThemeMode(settings);
       const updatedSettings: Partial<DocumentSettings> = {
         title: 'Untitled Document',
-        pageColor: settings.isDarkMode ? '#282828' : '#ffffff',
-        isDarkMode: settings.isDarkMode,
-        themeMode: settings.isDarkMode ? (settings.themeMode || 'fullDark') : 'light',
+        pageColor: getDefaultPageColorForTheme(activeThemeMode),
+        isDarkMode: activeThemeMode === 'fullDark' || activeThemeMode === 'canvasDark',
+        themeMode: activeThemeMode,
         margins: 'normal',
         orientation: 'portrait',
       };
       onUpdateSettings(updatedSettings);
 
-      // Persist directly to local storage
+      // Persist asynchronously to IndexedDB + timestamped localStorage snapshot
+      const nextSettings = { ...settings, ...updatedSettings };
+      void asyncSaveDocumentContent('<p></p>');
+      void asyncSaveDocumentSettings(nextSettings);
       try {
-        localStorage.setItem(STORAGE_KEY_CONTENT, '<p></p>');
-        localStorage.setItem(
-          STORAGE_KEY_SETTINGS,
-          JSON.stringify({ ...settings, ...updatedSettings })
-        );
+        saveLocalContentSnapshot('<p></p>');
+        localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(nextSettings));
       } catch (err) {
         console.warn('LocalStorage save error:', err);
       }
       onSaveToLocalStorage();
-      notify('Created blank document and synced with Local Storage!');
+      notify('Created blank document!');
       onClose();
       return;
     }
@@ -137,7 +156,6 @@ export const NewDocumentSection: React.FC<NewDocumentSectionProps> = ({
     editor.commands.setContent(template.content);
 
     // Apply template settings while maintaining user's active theme (Light, Dark, Sepia)
-    // No pageColor or dark/light overrides — 100% compatible like Executive Proposal, Resume, Meeting Minutes
     const updatedSettings: Partial<DocumentSettings> = {
       title: template.settings?.title || template.title,
       margins: template.settings?.margins || 'normal',
@@ -146,13 +164,13 @@ export const NewDocumentSection: React.FC<NewDocumentSectionProps> = ({
     };
     onUpdateSettings(updatedSettings);
 
-    // Persist to local storage
+    // Persist asynchronously to IndexedDB + timestamped localStorage snapshot
+    const nextSettings = { ...settings, ...updatedSettings };
+    void asyncSaveDocumentContent(template.content);
+    void asyncSaveDocumentSettings(nextSettings);
     try {
-      localStorage.setItem(STORAGE_KEY_CONTENT, template.content);
-      localStorage.setItem(
-        STORAGE_KEY_SETTINGS,
-        JSON.stringify({ ...settings, ...updatedSettings })
-      );
+      saveLocalContentSnapshot(template.content);
+      localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(nextSettings));
     } catch (err) {
       console.warn('LocalStorage save error:', err);
     }
@@ -190,13 +208,16 @@ export const NewDocumentSection: React.FC<NewDocumentSectionProps> = ({
     notify(`Saved "${created.title}" as local template!`);
   };
 
-  // Delete a custom template
+  // Delete a custom template with inline confirmation (no window.confirm)
   const handleDeleteTemplate = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (window.confirm('Are you sure you want to delete this custom template?')) {
+    if (confirmDeleteId === id) {
       deleteCustomTemplate(id);
       setCustomTemplates(loadCustomTemplates());
+      setConfirmDeleteId(null);
       notify('Custom template removed from local storage.');
+    } else {
+      setConfirmDeleteId(id);
     }
   };
 
@@ -976,15 +997,39 @@ export const NewDocumentSection: React.FC<NewDocumentSectionProps> = ({
                       <Download size={15} />
                     </button>
 
-                    {/* Delete Custom Template */}
+                    {/* Delete Custom Template (inline two-step confirm) */}
                     {template.isCustom && (
-                      <button
-                        onClick={(e) => handleDeleteTemplate(template.id, e)}
-                        className="p-1.5 text-neutral-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer transition-colors"
-                        title="Delete this template from local storage"
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                      <div className="flex items-center space-x-1">
+                        {confirmDeleteId === template.id ? (
+                          <>
+                            <button
+                              onClick={(e) => handleDeleteTemplate(template.id, e)}
+                              className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-semibold cursor-pointer transition-colors"
+                              title="Confirm delete template"
+                            >
+                              Delete?
+                            </button>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteId(null);
+                              }}
+                              className="px-1.5 py-1 bg-neutral-100 hover:bg-neutral-200 text-neutral-600 rounded text-[10px] font-medium cursor-pointer transition-colors"
+                              title="Cancel delete"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            onClick={(e) => handleDeleteTemplate(template.id, e)}
+                            className="p-1.5 text-neutral-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer transition-colors"
+                            title="Delete this template from local storage"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Editor } from '@tiptap/react';
 import {
   X,
@@ -99,10 +99,18 @@ export const QuickBlocksSidebar: React.FC<QuickBlocksSidebarProps> = ({
   const [useCustomColor, setUseCustomColor] = useState<boolean>(false);
   const [customHex, setCustomHex] = useState<string>('eab308'); // yellow default matching photo
   const colorInputRef = useRef<HTMLInputElement>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setNotification(msg);
-    setTimeout(() => setNotification(null), 2500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setNotification(null), 2500);
   };
 
   // Safe Hex formatting

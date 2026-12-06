@@ -1,4 +1,10 @@
 import JSZip from 'jszip';
+import {
+  base64ToUint8Array,
+  uint8ArrayToBase64,
+  escapeHtmlText,
+  sanitizeImportedHtml,
+} from './htmlSanitizer';
 
 export interface HtmlZipEntry {
   name: string;
@@ -44,42 +50,59 @@ export interface HtmlZipExportOptions {
 
 const LOCAL_CACHE_KEY = 'office_web_html_zip_cache';
 
-/**
- * Base64 string to Uint8Array
- */
-function base64ToUint8Array(base64Str: string): Uint8Array {
-  const pureBase64 = base64Str.includes(',') ? base64Str.split(',')[1] : base64Str;
-  const binaryStr = atob(pureBase64);
-  const len = binaryStr.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryStr.charCodeAt(i);
-  }
-  return bytes;
+function extensionFromMime(mimeType: string): string {
+  const normalized = mimeType.toLowerCase().split(';')[0].trim();
+  if (normalized === 'image/jpeg' || normalized === 'image/jpg') return 'jpg';
+  if (normalized === 'image/svg+xml') return 'svg';
+  if (normalized === 'image/webp') return 'webp';
+  if (normalized === 'image/gif') return 'gif';
+  if (normalized === 'image/bmp') return 'bmp';
+  return 'png';
 }
 
 /**
- * Uint8Array to Base64 string
- */
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
-/**
- * Convert external or blob image to PNG Uint8Array via Canvas
+ * Fetch external or blob image bytes directly first (preserving SVG/GIF/WebP/JPEG),
+ * falling back to Canvas PNG rasterization with timeout protection.
  */
 async function fetchImageToUint8Array(
   src: string
-): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+): Promise<{ bytes: Uint8Array; mimeType: string; ext: string } | null> {
+  // 1. Direct fetch path preserves vector SVGs, animated GIFs, WebP, and JPEG
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(src, { signal: controller.signal });
+    window.clearTimeout(timer);
+    if (res.ok) {
+      const blob = await res.blob();
+      const mimeType = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/png';
+      const ab = await blob.arrayBuffer();
+      if (ab.byteLength > 0) {
+        return {
+          bytes: new Uint8Array(ab),
+          mimeType,
+          ext: extensionFromMime(mimeType),
+        };
+      }
+    }
+  } catch {
+    // Fall back to CORS canvas rasterization
+  }
+
+  // 2. Canvas fallback
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: { bytes: Uint8Array; mimeType: string; ext: string } | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timeoutId = window.setTimeout(() => finish(null), 5000);
+
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      window.clearTimeout(timeoutId);
       try {
         const canvas = document.createElement('canvas');
         canvas.width = img.naturalWidth || 400;
@@ -89,15 +112,18 @@ async function fetchImageToUint8Array(
           ctx.drawImage(img, 0, 0);
           const dataUrl = canvas.toDataURL('image/png');
           const bytes = base64ToUint8Array(dataUrl);
-          resolve({ bytes, mimeType: 'image/png' });
+          finish({ bytes, mimeType: 'image/png', ext: 'png' });
           return;
         }
       } catch (err) {
         console.warn('Canvas rasterization failed:', err);
       }
-      resolve(null);
+      finish(null);
     };
-    img.onerror = () => resolve(null);
+    img.onerror = () => {
+      window.clearTimeout(timeoutId);
+      finish(null);
+    };
     img.src = src;
   });
 }
@@ -117,30 +143,12 @@ export function sanitizeProjectName(name?: string): string {
   );
 }
 
-/**
- * Escape HTML special characters
- */
-function escapeHtml(text?: string): string {
-  if (!text) return '';
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
-/**
- * High-Fidelity Standalone HTML Generator:
- * Creates a modern, beautiful W3C HTML5 document compatible with 100% of browsers
- * (Chrome, Edge, Safari, Firefox, Opera, Mobile) with no external scripts or internet access required.
- */
 export function generateStandaloneHtml(
   contentHtml: string,
   title = 'Document',
   fontFamily = 'Segoe UI, -apple-system, BlinkMacSystemFont, Arial, sans-serif'
 ): string {
-  const safeTitle = escapeHtml(title);
+  const safeTitle = escapeHtmlText(title);
   const now = new Date().toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
@@ -338,6 +346,46 @@ export function generateStandaloneHtml(
       color: #94a3b8;
     }
 
+    /* Task Lists */
+    ul[data-type="taskList"] {
+      list-style: none;
+      padding-left: 4px;
+    }
+
+    li[data-type="taskItem"] {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 6px 0;
+    }
+
+    /* Math & Page Breaks */
+    .tiptap-math-inline, span[data-type="math-inline"] {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: #f8fafc;
+      padding: 1px 5px;
+      border-radius: 4px;
+      border: 1px solid #e2e8f0;
+    }
+
+    .tiptap-math-block, div[data-type="math-block"] {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: #f8fafc;
+      padding: 12px 16px;
+      margin: 16px 0;
+      border-radius: 6px;
+      border: 1px solid #e2e8f0;
+      text-align: center;
+    }
+
+    hr.word-page-break, .word-page-break {
+      border: 0;
+      border-top: 2px dashed #cbd5e1;
+      margin: 28px 0;
+      page-break-after: always;
+      break-after: page;
+    }
+
     /* Document Footer */
     .document-footer {
       margin-top: 56px;
@@ -454,6 +502,9 @@ export async function exportHtmlZipPackage(
   const doc = parser.parseFromString(html, 'text/html');
   const imgElements = Array.from(doc.querySelectorAll('img'));
 
+  // Track exact uncompressed byte lengths per entry
+  const encoder = new TextEncoder();
+  const entrySizes = new Map<string, number>();
   let imageCounter = 1;
 
   for (const img of imgElements) {
@@ -468,12 +519,7 @@ export async function exportHtmlZipPackage(
       const match = src.match(/^data:(image\/([a-zA-Z0-9+.-]+));base64,/);
       if (match) {
         mimeType = match[1];
-        const subType = match[2].toLowerCase();
-        if (subType === 'jpeg' || subType === 'jpg') ext = 'jpg';
-        else if (subType === 'svg+xml' || subType === 'svg') ext = 'svg';
-        else if (subType === 'webp') ext = 'webp';
-        else if (subType === 'gif') ext = 'gif';
-        else ext = 'png';
+        ext = extensionFromMime(mimeType);
       }
       try {
         imgBytes = base64ToUint8Array(src);
@@ -485,7 +531,7 @@ export async function exportHtmlZipPackage(
       if (fetched) {
         imgBytes = fetched.bytes;
         mimeType = fetched.mimeType;
-        ext = 'png';
+        ext = fetched.ext;
       }
     }
 
@@ -494,6 +540,7 @@ export async function exportHtmlZipPackage(
       const relativePath = `images/${fileNameOnly}`;
 
       imagesFolder.file(fileNameOnly, imgBytes, { binary: true });
+      entrySizes.set(relativePath, imgBytes.byteLength);
 
       // Update image element src in rewritten HTML
       img.setAttribute('src', relativePath);
@@ -529,10 +576,12 @@ export async function exportHtmlZipPackage(
   // 1. Primary file: [projectname].html
   const mainHtmlFileName = `${projectName}.html`;
   zip.file(mainHtmlFileName, fullHtmlContent);
+  entrySizes.set(mainHtmlFileName, encoder.encode(fullHtmlContent).byteLength);
 
   // 2. Index file: index.html for instant local web servers / browser opening
   if (options.includeIndexHtml !== false) {
     zip.file('index.html', fullHtmlContent);
+    entrySizes.set('index.html', encoder.encode(fullHtmlContent).byteLength);
   }
 
   // 3. User README.txt with offline instructions
@@ -583,6 +632,7 @@ PACKAGE STRUCTURE:
 - metadata.json          : Archive metadata and technical properties
 ======================================================================`;
     zip.file('README.txt', readmeContent);
+    entrySizes.set('README.txt', encoder.encode(readmeContent).byteLength);
   }
 
   // 4. metadata.json
@@ -596,7 +646,9 @@ PACKAGE STRUCTURE:
     exportedAt: new Date().toISOString(),
     compression: 'DEFLATE-level-9 (GZIP Compatible)',
   };
-  zip.file('metadata.json', JSON.stringify(metadata, null, 2));
+  const metadataStr = JSON.stringify(metadata, null, 2);
+  zip.file('metadata.json', metadataStr);
+  entrySizes.set('metadata.json', encoder.encode(metadataStr).byteLength);
 
   // Generate GZIP/DEFLATE compressed ZIP blob (Level 9 for maximum compression)
   const zipBlob = await zip.generateAsync({
@@ -609,16 +661,16 @@ PACKAGE STRUCTURE:
 
   const zipFileName = `${projectName}.zip`;
 
-  // Compute inspection result
+  // Compute inspection result using accurate UTF-8 / binary byte sizes
   const entries: HtmlZipEntry[] = [];
   let uncompressedTotal = 0;
 
   zip.forEach((relativePath, zipEntry) => {
-    const uncomp = (zipEntry as any)._data?.uncompressedSize || 0;
-    uncompressedTotal += uncomp;
+    const trackedSize = entrySizes.get(relativePath) ?? (zipEntry as any)._data?.uncompressedSize ?? 0;
+    uncompressedTotal += trackedSize;
     entries.push({
       name: relativePath,
-      size: uncomp,
+      size: trackedSize,
       compressedSize: (zipEntry as any)._data?.compressedSize || 0,
       isDir: zipEntry.dir,
       date: zipEntry.date,
@@ -627,7 +679,7 @@ PACKAGE STRUCTURE:
 
   const compressionRatio =
     uncompressedTotal > 0
-      ? `${Math.round((1 - zipBlob.size / uncompressedTotal) * 100)}%`
+      ? `${Math.max(0, Math.round((1 - zipBlob.size / uncompressedTotal) * 100))}%`
       : '0%';
 
   const inspection: HtmlZipInspectionResult = {
@@ -678,15 +730,16 @@ export async function parseHtmlZipPackage(
   let htmlCandidateText = '';
   let uncompressedTotal = 0;
 
+  const entrySizeByPath = new Map<string, number>();
   const filePromises: Promise<void>[] = [];
 
   zip.forEach((relativePath, zipEntry) => {
-    const uncomp = (zipEntry as any)._data?.uncompressedSize || 0;
-    uncompressedTotal += uncomp;
+    const initialUncomp = (zipEntry as any)._data?.uncompressedSize || 0;
+    entrySizeByPath.set(relativePath, initialUncomp);
 
     entries.push({
       name: relativePath,
-      size: uncomp,
+      size: initialUncomp,
       compressedSize: (zipEntry as any)._data?.compressedSize || 0,
       isDir: zipEntry.dir,
       date: zipEntry.date,
@@ -713,35 +766,40 @@ export async function parseHtmlZipPackage(
       else if (lowerName.endsWith('.svg')) mimeType = 'image/svg+xml';
 
       filePromises.push(
-        zipEntry.async('base64').then((base64) => {
+        zipEntry.async('uint8array').then((bytes) => {
+          entrySizeByPath.set(relativePath, bytes.byteLength);
+          const base64 = uint8ArrayToBase64(bytes);
           const dataUrl = `data:${mimeType};base64,${base64}`;
-          const approxSize = Math.round((base64.length * 3) / 4);
           const item: HtmlZipExtractedMedia = {
             name: fileNameOnly,
             relativePath,
             dataUrl,
-            sizeBytes: approxSize,
+            sizeBytes: bytes.byteLength,
             mimeType,
           };
           mediaList.push(item);
-          // Store multiple key variants for robust URL matching
+          // Store normalized key variants for robust relative URL matching
+          const stripped = relativePath.replace(/^(\.\/|\/)/, '');
           mediaMap.set(relativePath, item);
+          mediaMap.set(stripped, item);
           mediaMap.set(fileNameOnly, item);
           mediaMap.set(`images/${fileNameOnly}`, item);
           mediaMap.set(`./images/${fileNameOnly}`, item);
-          mediaMap.set(`/${relativePath}`, item);
+          mediaMap.set(`/${stripped}`, item);
         })
       );
     }
 
-    // Check for HTML file candidates
+    // Check for top-level HTML file candidates (prefer named *.html over index.html)
     if (lowerName.endsWith('.html') || lowerName.endsWith('.htm')) {
-      // Prioritize non-index.html if available, or index.html
-      const isTopLevel = !relativePath.includes('/') || relativePath.split('/').length === 1;
+      const isTopLevel = !relativePath.includes('/');
       if (isTopLevel) {
         filePromises.push(
           zipEntry.async('text').then((text) => {
-            if (!htmlCandidateText || (!relativePath.includes('index') && htmlCandidateName.includes('index'))) {
+            entrySizeByPath.set(relativePath, new TextEncoder().encode(text).byteLength);
+            const currentIsIndex = /^index\.html?$/i.test(htmlCandidateName);
+            const candidateIsIndex = /^index\.html?$/i.test(relativePath);
+            if (!htmlCandidateText || (!candidateIsIndex && currentIsIndex)) {
               htmlCandidateName = relativePath;
               htmlCandidateText = text;
             }
@@ -752,6 +810,15 @@ export async function parseHtmlZipPackage(
   });
 
   await Promise.all(filePromises);
+
+  // Backfill resolved entry sizes and compute total uncompressed bytes
+  for (const entry of entries) {
+    const resolvedSize = entrySizeByPath.get(entry.name);
+    if (resolvedSize !== undefined && resolvedSize > 0) {
+      entry.size = resolvedSize;
+    }
+    uncompressedTotal += entry.size;
+  }
 
   // If still no HTML, pick any .html found in any directory
   if (!htmlCandidateText) {
@@ -782,7 +849,7 @@ export async function parseHtmlZipPackage(
 
     // Normalize path
     const normalized = src.replace(/^(\.\/|\/)/, '');
-    const fileNameOnly = src.split('/').pop() || src;
+    const fileNameOnly = normalized.split('/').pop() || normalized;
 
     const matchedMedia =
       mediaMap.get(src) ||
@@ -795,9 +862,8 @@ export async function parseHtmlZipPackage(
     }
   }
 
-  // Extract clean content HTML for the editor
-  // Look for .document-content, .document-card, <main>, or <body>
-  let editorHtml = '';
+  // Extract clean content HTML for the editor and sanitize unsafe elements
+  let rawBodyHtml = '';
   const contentEl =
     doc.querySelector('.document-content') ||
     doc.querySelector('.document-card') ||
@@ -805,14 +871,14 @@ export async function parseHtmlZipPackage(
     doc.body;
 
   if (contentEl) {
-    // Clone to remove footer if present
     const clone = contentEl.cloneNode(true) as HTMLElement;
     const footer = clone.querySelector('.document-footer');
     if (footer) footer.remove();
-    editorHtml = clone.innerHTML;
+    rawBodyHtml = clone.innerHTML;
   } else {
-    editorHtml = doc.body.innerHTML;
+    rawBodyHtml = doc.body.innerHTML;
   }
+  const editorHtml = sanitizeImportedHtml(rawBodyHtml);
 
   // Sort entries: folders first, then alphabetically
   entries.sort((a, b) => {
@@ -824,7 +890,7 @@ export async function parseHtmlZipPackage(
   const projectName = htmlCandidateName.replace(/\.html?$/i, '') || 'document';
   const compressionRatio =
     uncompressedTotal > 0
-      ? `${Math.round((1 - fileSizeBytes / uncompressedTotal) * 100)}%`
+      ? `${Math.max(0, Math.round((1 - fileSizeBytes / uncompressedTotal) * 100))}%`
       : '0%';
 
   const inspection: HtmlZipInspectionResult = {
@@ -880,7 +946,8 @@ export function loadHtmlZipFromLocalCache(): any | null {
   try {
     const raw = localStorage.getItem(LOCAL_CACHE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch (err) {
     console.warn('Could not read HTML ZIP local cache:', err);
     return null;

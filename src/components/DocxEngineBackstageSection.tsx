@@ -1,12 +1,17 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings } from '../types';
+import { OFFLINE_SAMPLE_IMAGES } from '../utils/offlineSampleAssets';
 import {
   parseDocxFile,
+  parseWordFile,
   exportDocxFromHtml,
+  exportSimpleDocFromHtml,
   triggerFileDownload,
   DocxInspectionResult,
 } from '../utils/docxHandler';
+import { printEngineDocumentation } from '../utils/printEngineDocs';
+import { clearDocumentContentCache } from '../utils/indexedDbStorage';
 import {
   FolderArchive,
   Cpu,
@@ -31,6 +36,7 @@ import {
   Palette,
   Type,
   Check,
+  Printer,
 } from 'lucide-react';
 
 interface DocxEngineBackstageSectionProps {
@@ -56,13 +62,23 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
   );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
+  }, []);
 
   const notify = (msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 3500);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => setStatusMessage(null), 3500);
   };
 
-  // Upload and parse user .docx file with smart OpenXML style extraction
+  // Upload and parse user .docx or simple .doc file
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -71,15 +87,20 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
     setErrorMessage(null);
 
     try {
-      const result = await parseDocxFile(file, file.name);
+      const result = await parseWordFile(file, file.name);
       setInspectResult(result);
       if (result.extractedStylesCount && (result.extractedStylesCount.coloredRuns > 0 || result.extractedStylesCount.customSizedRuns > 0)) {
         setInspectorView('styles');
       }
-      notify(`Successfully parsed "${file.name}" with full color, font size & image fidelity!`);
+      const collapsedCount = result.extractedStylesCount?.emptyLinesCollapsed || 0;
+      notify(
+        collapsedCount > 0
+          ? `Parsed "${file.name}" and normalized ${collapsedCount} excess empty lines automatically!`
+          : `Successfully parsed "${file.name}" with full color, font size & image fidelity!`
+      );
     } catch (err: any) {
-      console.error('Failed to parse docx:', err);
-      setErrorMessage(err?.message || 'Failed to parse .docx file. Ensure it is a valid Word document.');
+      console.error('Failed to parse Word file:', err);
+      setErrorMessage(err?.message || 'Failed to parse .docx / .doc file. Ensure it is a valid, unencrypted Word document.');
     } finally {
       setIsProcessing(false);
       // Reset input value so same file can be re-selected if needed
@@ -115,7 +136,8 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
     if (!editor || !inspectResult) return;
     editor.commands.setContent(inspectResult.htmlContent);
     notify('Document and embedded images loaded into the editor!');
-    setTimeout(() => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
       onClose();
     }, 1000);
   };
@@ -125,7 +147,7 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
     if (!editor) return;
     setIsProcessing(true);
     try {
-      const fileName = (customProjectName.trim() || settings.title || 'Document');
+      const fileName = (customProjectName.trim() || settings.title || 'Document').replace(/\.(docx|doc)$/i, '');
       const html = editor.getHTML();
       const docxBlob = await exportDocxFromHtml(html, fileName);
       triggerFileDownload(docxBlob, `${fileName}.docx`);
@@ -133,6 +155,24 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
     } catch (err: any) {
       console.error('Failed to export DOCX:', err);
       setErrorMessage('Failed to generate .docx: ' + (err?.message || ''));
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Save / Export Current Document as Simple .doc (Word-compatible legacy HTML-DOC)
+  const handleExportCurrentSimpleDoc = () => {
+    if (!editor) return;
+    setIsProcessing(true);
+    try {
+      const fileName = (customProjectName.trim() || settings.title || 'Document').replace(/\.(docx|doc)$/i, '');
+      const html = editor.getHTML();
+      const docBlob = exportSimpleDocFromHtml(html, fileName);
+      triggerFileDownload(docBlob, `${fileName}.doc`);
+      notify(`Exported simple Word document as "${fileName}.doc"!`);
+    } catch (err: any) {
+      console.error('Failed to export .doc:', err);
+      setErrorMessage('Failed to generate .doc: ' + (err?.message || ''));
     } finally {
       setIsProcessing(false);
     }
@@ -149,7 +189,7 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
       <p>This report summarizes our global microservices cluster performance, database replication latency, and infrastructure reliability metrics for Q1 2026.</p>
       
       <p style="text-align: center;">
-        <img src="https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=800&q=80" alt="Server Datacenter Infrastructure" style="width: 100%; max-width: 700px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);" />
+        <img src="${OFFLINE_SAMPLE_IMAGES.datacenter}" alt="Server Datacenter Infrastructure" style="width: 100%; max-width: 700px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1);" />
       </p>
       <p style="text-align: center; font-size: 11px; color: #64748b;"><em>Figure 1: High-Availability Tier-4 Datacenter Node Array with sub-millisecond failover.</em></p>
 
@@ -185,7 +225,8 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
     `;
     editor.commands.setContent(sampleHtml);
     notify('Loaded Sample Report with Images into Editor!');
-    setTimeout(() => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
       onClose();
     }, 800);
   };
@@ -204,7 +245,7 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
       <input
         ref={fileInputRef}
         type="file"
-        accept=".docx"
+        accept=".docx,.doc,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         onChange={handleFileUpload}
         className="hidden"
       />
@@ -219,25 +260,36 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
           <div>
             <div className="flex items-center space-x-2.5">
               <h1 className="text-lg font-bold tracking-tight text-white">
-                Microsoft Word (.docx) Engine &amp; Architecture
+                Microsoft Word (.docx &amp; .doc) Engine &amp; Architecture
               </h1>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/20 text-white tracking-wide uppercase border border-white/30">
-                ECMA-376 OpenXML
+                ECMA-376 OpenXML + .DOC
               </span>
             </div>
             <p className="text-xs text-blue-100 font-normal mt-0.5">
-              How real Word documents and embedded images are parsed client-side with zero server latency
+              How Word (.docx &amp; simple .doc) documents and embedded images are parsed client-side with zero server latency
             </p>
           </div>
         </div>
 
-        <button
-          onClick={onClose}
-          className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
-          title="Close & Return to Document"
-        >
-          <X size={20} />
-        </button>
+        <div className="flex items-center space-x-2 engine-no-print">
+          <button
+            onClick={() => printEngineDocumentation('Microsoft Word DOCX Engine Documentation')}
+            className="px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white border border-white/30 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
+            title="Print Engine Documentation"
+          >
+            <Printer size={14} />
+            <span>Print Docs</span>
+          </button>
+
+          <button
+            onClick={onClose}
+            className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+            title="Close & Return to Document"
+          >
+            <X size={20} />
+          </button>
+        </div>
       </div>
 
       {/* 2. TAB NAVIGATION BAR */}
@@ -332,10 +384,10 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
               </div>
 
               <p className="text-xs text-neutral-600 mb-4">
-                Upload any Word .docx document to inspect its internal ZIP file tree, see extracted images, and examine the raw word/document.xml code!
+                Upload any Word <code className="bg-neutral-100 px-1 rounded font-mono">.docx</code> or simple <code className="bg-neutral-100 px-1 rounded font-mono">.doc</code> document to inspect its structure, extracted media, and cleaned XML/HTML output, or export the active document in either format.
               </p>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3 engine-no-print">
                 <button
                   onClick={handleScanCurrentEditor}
                   disabled={isProcessing}
@@ -352,7 +404,7 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
                   className="px-4 py-2.5 bg-[#185abd] hover:bg-[#12448f] text-white rounded-lg text-xs font-semibold flex items-center space-x-2 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Upload size={14} />
-                  <span>{isProcessing ? 'Decompressing & Parsing...' : 'Upload & Inspect .docx File'}</span>
+                  <span>{isProcessing ? 'Decompressing & Parsing...' : 'Upload & Inspect .docx / .doc'}</span>
                 </button>
 
                 <button
@@ -362,7 +414,17 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
                   title="Save the current document as a real .docx file with images"
                 >
                   <Download size={14} />
-                  <span>Download Current Editor as .docx</span>
+                  <span>Download .docx</span>
+                </button>
+
+                <button
+                  onClick={handleExportCurrentSimpleDoc}
+                  disabled={isProcessing}
+                  className="px-4 py-2.5 bg-blue-50 hover:bg-blue-100 text-[#185abd] border border-blue-300 rounded-lg text-xs font-semibold flex items-center space-x-2 transition-colors cursor-pointer disabled:opacity-50"
+                  title="Save the current document as a lightweight Word-compatible .doc file"
+                >
+                  <Download size={14} />
+                  <span>Download Simple .doc</span>
                 </button>
 
                 <span className="text-xs text-neutral-500">
@@ -379,11 +441,11 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
                 </div>
                 <h3 className="text-sm font-semibold text-neutral-800">No document inspected yet</h3>
                 <p className="text-xs text-neutral-500 max-w-md">
-                  Click the &quot;Upload &amp; Inspect&quot; button above to view the real binary internals of any Microsoft Word (.docx) document!
+                  Click the &quot;Upload &amp; Inspect&quot; button above to open any Microsoft Word (.docx or simple .doc) document!
                 </p>
                 <button
                   onClick={handleLoadSampleReport}
-                  className="mt-2 text-xs text-[#185abd] font-semibold hover:underline cursor-pointer flex items-center space-x-1"
+                  className="mt-2 text-xs text-[#185abd] font-semibold hover:underline cursor-pointer flex items-center space-x-1 engine-no-print"
                 >
                   <span>Or load the sample engineering report with images</span>
                   <ArrowRight size={13} />
@@ -394,7 +456,7 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
                 {/* Header Summary */}
                 <div className="px-5 py-3.5 bg-neutral-50 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-xs font-bold text-neutral-800 flex items-center space-x-2">
+                    <h3 className="text-xs font-bold text-neutral-800 flex flex-wrap items-center gap-2">
                       <span className="text-[#185abd]">{inspectResult.fileName}</span>
                       <span className="text-neutral-400 font-normal">•</span>
                       <span className="text-neutral-500 font-mono text-[11px]">
@@ -402,18 +464,26 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
                       </span>
                       <span className="text-neutral-400 font-normal">•</span>
                       <span className="text-neutral-500 text-[11px]">
-                        {inspectResult.totalEntries} files inside ZIP
+                        {inspectResult.totalEntries} {inspectResult.sourceFormat && inspectResult.sourceFormat !== 'docx' ? 'streams / entries' : 'files inside ZIP'}
                       </span>
                       <span className="text-neutral-400 font-normal">•</span>
                       <span className="text-emerald-600 font-semibold text-[11px]">
                         {inspectResult.media.length} images extracted
                       </span>
+                      {(inspectResult.extractedStylesCount?.emptyLinesCollapsed ?? 0) > 0 && (
+                        <>
+                          <span className="text-neutral-400 font-normal">•</span>
+                          <span className="text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-semibold text-[10px]">
+                            {inspectResult.extractedStylesCount?.emptyLinesCollapsed} empty lines collapsed
+                          </span>
+                        </>
+                      )}
                     </h3>
                   </div>
 
                   <button
                     onClick={handleLoadParsedIntoEditor}
-                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer"
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow-xs transition-colors cursor-pointer engine-no-print"
                   >
                     <FileText size={13} />
                     <span>Load Document into Editor</span>
@@ -902,9 +972,9 @@ export const DocxEngineBackstageSection: React.FC<DocxEngineBackstageSectionProp
                   Storage Status: <span className="font-semibold text-neutral-700">Healthy (LocalStorage Active)</span>
                 </div>
                 <button
-                  onClick={() => {
-                    localStorage.removeItem('wordpad_document_content');
-                    notify('Local document cache cleared.');
+                  onClick={async () => {
+                    await clearDocumentContentCache();
+                    notify('Local document cache cleared (IndexedDB & LocalStorage).');
                   }}
                   className="px-3 py-1.5 border border-red-200 hover:bg-red-50 text-red-600 rounded-lg text-xs font-medium cursor-pointer transition-colors"
                 >

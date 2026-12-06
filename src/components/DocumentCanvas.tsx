@@ -1,20 +1,24 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useMemo, useState, useEffect, useRef, Suspense } from 'react';
 import { Editor, EditorContent } from '@tiptap/react';
 import { DocumentSettings } from '../types';
 import { InteractiveRuler } from './InteractiveRuler';
 import { EditorContextMenu } from './EditorContextMenu';
 import { ImageClickMenu } from './ImageClickMenu';
 import { HyperLinkOverlay } from './HyperLinkOverlay';
-import { InsertLinkModal } from './InsertLinkModal';
 import { Paintbrush, FileText, BookOpen } from 'lucide-react';
 import { CopiedWordFormat, describeFormat } from '../utils/formatPainter';
+import type { ClickedSpellTarget } from '../utils/spellHighlightManager';
 import {
-  calculateDocumentPages,
   formatSmartPageText,
   DEFAULT_PAGE_BREAK_CALIBRATIONS,
   getCalibrationKey,
   getCalibrationLabel,
 } from '../utils/pageCalculator';
+import { resolvePageBgColor, resolveThemeMode } from '../utils/themeUtils';
+
+const InsertLinkModal = React.lazy(() =>
+  import('./InsertLinkModal').then((m) => ({ default: m.InsertLinkModal }))
+);
 
 interface DocumentCanvasProps {
   editor: Editor | null;
@@ -39,32 +43,17 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
   totalPages,
   activePage,
 }) => {
-  // Smart multi-page calculation:
-  // Decoupled from keystrokes to eliminate layout thrashing during fast typing.
-  const [debouncedPages, setDebouncedPages] = useState<any[]>([]);
-  const pageCalcTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const realTotalPages = totalPages || 1;
+  const realCurrentPage = activePage || 1;
+  const formatPainterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    // If in manual calculation mode or > 20 pages, do not auto-recalculate on every doc change
-    if (settings.pageCalcMode === 'manual' || (totalPages && totalPages >= 20)) {
-      return;
-    }
-
-    if (pageCalcTimerRef.current) clearTimeout(pageCalcTimerRef.current);
-    pageCalcTimerRef.current = setTimeout(() => {
-      if (editor && !editor.isDestroyed) {
-        const pages = calculateDocumentPages(editor, settings.pageSize, settings.orientation);
-        setDebouncedPages(pages);
-      }
-    }, 600);
-
     return () => {
-      if (pageCalcTimerRef.current) clearTimeout(pageCalcTimerRef.current);
+      if (formatPainterTimerRef.current) {
+        clearTimeout(formatPainterTimerRef.current);
+      }
     };
-  }, [editor?.state.doc, settings.pageSize, settings.orientation, settings.pageCalcMode, totalPages]);
-
-  const realTotalPages = totalPages || Math.max(1, debouncedPages.length);
-  const realCurrentPage = activePage || debouncedPages.find((p: any) => p.isCurrent)?.pageNumber || 1;
+  }, []);
 
   // Page dimension calculations (standard 96 DPI screen resolution)
   const pageDimensions = useMemo(() => {
@@ -180,7 +169,7 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
 
   const scale = settings.zoom / 100;
 
-  const effectiveThemeMode = settings.themeMode || (settings.isDarkMode ? 'fullDark' : 'light');
+  const effectiveThemeMode = resolveThemeMode(settings);
   const isFullDark = effectiveThemeMode === 'fullDark';
   const isCanvasDark = effectiveThemeMode === 'canvasDark';
   const isSepia = effectiveThemeMode === 'sepia';
@@ -189,7 +178,7 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
   let canvasGridColor = 'rgba(0,0,0,0.04)';
   let pageBorderClass = 'border-neutral-300/80';
   let shadowClass = 'shadow-[0_4px_24px_rgba(0,0,0,0.12)]';
-  let pageBgColor = settings.pageColor || '#ffffff';
+  const pageBgColor = resolvePageBgColor(settings);
   let pageTextColor = '#1f2937';
 
   if (isFullDark) {
@@ -197,27 +186,18 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
     canvasGridColor = 'rgba(255,255,255,0.05)';
     pageBorderClass = 'border-[#383838]';
     shadowClass = 'shadow-[0_8px_32px_rgba(0,0,0,0.7)]';
-    pageBgColor = settings.pageColor && settings.pageColor !== '#ffffff' && settings.pageColor !== '#fbf8ee'
-      ? settings.pageColor
-      : '#282828';
     pageTextColor = '#f3f4f6';
   } else if (isCanvasDark) {
     canvasBgClass = 'bg-[#181818]';
     canvasGridColor = 'rgba(255,255,255,0.05)';
     pageBorderClass = 'border-neutral-300';
     shadowClass = 'shadow-[0_6px_28px_rgba(0,0,0,0.55)]';
-    pageBgColor = settings.pageColor && settings.pageColor !== '#282828' && settings.pageColor !== '#fbf8ee'
-      ? settings.pageColor
-      : '#ffffff';
     pageTextColor = '#1f2937';
   } else if (isSepia) {
     canvasBgClass = 'bg-[#e8dfcc]';
     canvasGridColor = 'rgba(120,90,50,0.06)';
     pageBorderClass = 'border-[#d4c6b0]';
     shadowClass = 'shadow-[0_6px_24px_rgba(110,85,60,0.18)]';
-    pageBgColor = settings.pageColor && settings.pageColor !== '#282828' && settings.pageColor !== '#ffffff'
-      ? settings.pageColor
-      : '#fbf8ee';
     pageTextColor = '#2c231c';
   }
 
@@ -349,15 +329,45 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
     };
   }, []);
 
+  const spellDetectorRef = useRef<
+    ((
+      ed: Editor | null,
+      clientX: number,
+      clientY: number,
+      targetEl: HTMLElement | null
+    ) => ClickedSpellTarget | null) | null
+  >(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (settings.showSpellCheckPane) {
+      import('../utils/spellHighlightManager')
+        .then((mod) => {
+          if (!cancelled) {
+            spellDetectorRef.current = mod.findClickedSpellTarget;
+          }
+        })
+        .catch(() => {});
+    } else {
+      spellDetectorRef.current = null;
+      setContextMenu((prev) => (prev.spellTarget ? { ...prev, spellTarget: null } : prev));
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.showSpellCheckPane]);
+
   // 2-Column NEdit4 / Word Right-Click Context Menu State
   const [contextMenu, setContextMenu] = useState<{
     isOpen: boolean;
     x: number;
     y: number;
+    spellTarget: ClickedSpellTarget | null;
   }>({
     isOpen: false,
     x: 0,
     y: 0,
+    spellTarget: null,
   });
 
   // Hyperlink Dialog State (triggered from Context Menu or canvas)
@@ -474,11 +484,16 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
     if (isImage) {
       onUpdateSettings({ linkedImageMode: true });
     }
+    const spellTarget =
+      settings.showSpellCheckPane && spellDetectorRef.current
+        ? spellDetectorRef.current(editor, e.clientX, e.clientY, target)
+        : null;
     e.preventDefault();
     setContextMenu({
       isOpen: true,
       x: e.clientX,
       y: e.clientY,
+      spellTarget,
     });
   };
 
@@ -705,7 +720,10 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
           onMouseUpCapture={() => {
             if (formatPainter && onApplyFormatPainter) {
               // Defer slightly so ProseMirror processes selection change first
-              setTimeout(() => {
+              if (formatPainterTimerRef.current) {
+                clearTimeout(formatPainterTimerRef.current);
+              }
+              formatPainterTimerRef.current = setTimeout(() => {
                 onApplyFormatPainter();
               }, 15);
             }
@@ -866,18 +884,23 @@ export const DocumentCanvas: React.FC<DocumentCanvasProps> = ({
         editor={editor}
         isOpen={contextMenu.isOpen}
         position={{ x: contextMenu.x, y: contextMenu.y }}
-        onClose={() => setContextMenu((prev) => ({ ...prev, isOpen: false }))}
+        isSpellCheckActive={!!settings.showSpellCheckPane}
+        spellTarget={contextMenu.spellTarget}
+        onClose={() => setContextMenu((prev) => ({ ...prev, isOpen: false, spellTarget: null }))}
         onOpenLinkModal={() => setShowLinkModal(true)}
         onOpenImageWizard={() => onUpdateSettings({ showImageWizardPane: true, showHyperLinkPane: false })}
+        onOpenSpellCheckPane={() => onUpdateSettings({ showSpellCheckPane: true })}
         linkedImageMode={settings.linkedImageMode}
       />
 
-      {/* Insert Hyperlink Modal (Triggered from Context Menu) */}
+      {/* Insert Hyperlink Modal (Triggered lazily from Context Menu) */}
       {showLinkModal && (
-        <InsertLinkModal
-          editor={editor}
-          onClose={() => setShowLinkModal(false)}
-        />
+        <Suspense fallback={null}>
+          <InsertLinkModal
+            editor={editor}
+            onClose={() => setShowLinkModal(false)}
+          />
+        </Suspense>
       )}
 
       {/* Floating Image Click Menu (Auto-appears when clicking an image, hides when clicking elsewhere) */}

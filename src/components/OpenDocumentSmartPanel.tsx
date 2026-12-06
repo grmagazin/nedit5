@@ -21,10 +21,13 @@ import {
   Globe,
   Terminal,
 } from 'lucide-react';
-import { parseDocxFile } from '../utils/docxHandler';
+import { parseWordFile } from '../utils/docxHandler';
 import { parseOdfPackage } from '../utils/odfHandler';
+import { parseHtmlZipPackage } from '../utils/htmlZipHandler';
 import { parseMarkdownString, restoreMarkdownToEditor } from '../utils/markdownHandler';
-import { restoreJsonBackup } from '../utils/jsonBackupHandler';
+import { parseJsonBackupString, restoreJsonBackup } from '../utils/jsonBackupHandler';
+import { escapeHtmlText, sanitizeImportedHtml } from '../utils/htmlSanitizer';
+import { OFFLINE_SAMPLE_IMAGES } from '../utils/offlineSampleAssets';
 
 interface OpenDocumentSmartPanelProps {
   editor: Editor | null;
@@ -73,9 +76,9 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
     try {
       const cleanTitle = fileName.replace(/\.[^/.]+$/, '').replace(/[_\-]/g, ' ');
 
-      // 1. DOCX (.docx)
-      if (extension === 'docx') {
-        const result = await parseDocxFile(file, fileName);
+      // 1. Word (.docx & simple .doc)
+      if (extension === 'docx' || extension === 'doc') {
+        const result = await parseWordFile(file, fileName);
         if (result && result.htmlContent) {
           editor.commands.setContent(result.htmlContent);
           onUpdateSettings({ title: cleanTitle });
@@ -112,20 +115,29 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
         }
       }
 
-      // 4. JSON BACKUP (.json)
+      // 4. JSON BACKUP / TIPTAP JSON (.json)
       if (extension === 'json') {
         const text = await file.text();
         try {
           const parsed = JSON.parse(text);
-          if (parsed && parsed.document && parsed.document.htmlContent) {
-            restoreJsonBackup(parsed, editor, onUpdateSettings, () => {});
-            onShowMessage(`Restored full JSON backup: "${fileName}"`);
-            onClose();
-            return;
-          } else {
-            // Raw JSON file: display formatted JSON in editor
+          if (parsed && !Array.isArray(parsed) && typeof parsed === 'object') {
+            if (
+              (parsed.document && parsed.document.htmlContent) ||
+              (parsed.type === 'doc' && Array.isArray(parsed.content))
+            ) {
+              const normalized = parseJsonBackupString(text);
+              if (normalized.isValid) {
+                restoreJsonBackup(normalized.backupDoc, editor, onUpdateSettings, () => {});
+                onShowMessage(`Restored JSON document: "${fileName}"`);
+                onClose();
+                return;
+              }
+            }
+          }
+          if (parsed !== null && typeof parsed === 'object') {
+            // Raw JSON array/object: display formatted & escaped JSON in editor
             editor.commands.setContent(
-              `<pre><code>${JSON.stringify(parsed, null, 2)}</code></pre>`
+              `<pre><code>${escapeHtmlText(JSON.stringify(parsed, null, 2))}</code></pre>`
             );
             onUpdateSettings({ title: cleanTitle });
             onShowMessage(`Loaded JSON data into editor: "${fileName}"`);
@@ -140,9 +152,29 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
       // 5. HTML (.html, .htm, .xhtml)
       if (extension === 'html' || extension === 'htm' || extension === 'xhtml') {
         const text = await file.text();
-        editor.commands.setContent(text);
-        onUpdateSettings({ title: cleanTitle });
+        const parser = new DOMParser();
+        const htmlDoc = parser.parseFromString(text, 'text/html');
+        const extractedTitle = htmlDoc.querySelector('title')?.textContent?.trim();
+        const contentRoot =
+          htmlDoc.querySelector('.document-content') ||
+          htmlDoc.querySelector('.document-card') ||
+          htmlDoc.body;
+        const cleanHtml = sanitizeImportedHtml(contentRoot ? contentRoot.innerHTML : text);
+        editor.commands.setContent(cleanHtml || '<p></p>');
+        onUpdateSettings({ title: extractedTitle || cleanTitle });
         onShowMessage(`Imported HTML document: "${fileName}"`);
+        onClose();
+        return;
+      }
+
+      // 5b. HTML + IMAGES WEB PACKAGE (.zip)
+      if (extension === 'zip') {
+        const result = await parseHtmlZipPackage(file, fileName);
+        editor.commands.setContent(result.editorHtml || '<p></p>');
+        onUpdateSettings({ title: result.projectName || cleanTitle });
+        onShowMessage(
+          `Extracted Web ZIP "${fileName}" (${result.media.length} embedded images)`
+        );
         onClose();
         return;
       }
@@ -165,20 +197,37 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
         return;
       }
 
-      // 7. PDF (.pdf)
+      // 7. PDF (.pdf) — lazy-loaded PDF.js text, heading & metadata import
       if (extension === 'pdf') {
-        onSwitchTab('pdf');
-        onShowMessage(`Opened PDF Engine for "${fileName}". Use Print Preview to inspect layout.`);
+        const { importPdfFile } = await import('../utils/pdfImportEngine');
+        const pdfScan = await importPdfFile(file, (page, total) => {
+          setProcessingStatus(`Extracting PDF page ${page} of ${total}...`);
+        });
+        if (!pdfScan.isValidPdf) {
+          setErrorMessage(`"${fileName}" does not appear to be a valid PDF file.`);
+          return;
+        }
+        editor.commands.setContent(sanitizeImportedHtml(pdfScan.extractedHtml));
+        onUpdateSettings({
+          title: pdfScan.title || cleanTitle,
+          ...(pdfScan.author ? { author: pdfScan.author } : {}),
+        });
+        onShowMessage(
+          `Imported PDF "${fileName}" (PDF ${pdfScan.pdfVersion}, ${pdfScan.pageCount} ${
+            pdfScan.pageCount === 1 ? 'page' : 'pages'
+          }).`
+        );
+        onClose();
         return;
       }
 
       // 8. PLAIN TEXT / FALLBACK (.txt, .log, .csv, .rtf, all other files)
       const text = await file.text();
       const formattedHtml = text
-        .split('\n\n')
-        .map((para) => `<p>${para.replace(/\n/g, '<br/>')}</p>`)
+        .split(/\r?\n\r?\n/)
+        .map((para) => `<p>${escapeHtmlText(para).replace(/\r?\n/g, '<br/>')}</p>`)
         .join('');
-      editor.commands.setContent(formattedHtml || `<p>${text}</p>`);
+      editor.commands.setContent(formattedHtml || `<p>${escapeHtmlText(text)}</p>`);
       onUpdateSettings({ title: cleanTitle });
       onShowMessage(`Imported text file: "${fileName}"`);
       onClose();
@@ -303,29 +352,29 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
                 </div>
                 <div>
                   <h3 className="font-bold text-sm text-neutral-900 group-hover:text-[#185abd] transition-colors">
-                    DOCX Document
+                    Word (.docx / .doc)
                   </h3>
-                  <span className="text-[10px] text-neutral-400 font-mono">ECMA-376 · Word 2007-365</span>
+                  <span className="text-[10px] text-neutral-400 font-mono">ECMA-376 &amp; Simple .DOC</span>
                 </div>
               </div>
               <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold bg-blue-50 text-blue-700 border border-blue-100">
-                .docx
+                .docx / .doc
               </span>
             </div>
 
             <p className="text-xs text-neutral-600 leading-relaxed mb-4">
-              Open and render Word OpenXML documents with tables, styled text runs, headings, and inline images.
+              Open and render Microsoft Word (.docx and simple .doc) documents with tables, styled text runs, headings, and inline images.
             </p>
           </div>
 
           <div className="space-y-2 pt-2 border-t border-neutral-100">
             <label className="w-full py-2 bg-[#185abd] hover:bg-[#114b9c] text-white rounded-lg text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors cursor-pointer shadow-xs">
               <FolderOpen size={13} />
-              <span>Open / Import .docx</span>
+              <span>Open / Import .docx or .doc</span>
               <input
                 ref={docxInputRef}
                 type="file"
-                accept=".docx"
+                accept=".docx,.doc,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 onChange={(e) => {
                   if (e.target.files?.[0]) processSelectedFile(e.target.files[0]);
                   e.target.value = '';
@@ -338,7 +387,7 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
               onClick={() => onSwitchTab('docx')}
               className="w-full py-1.5 bg-neutral-50 hover:bg-blue-50/60 text-neutral-700 hover:text-[#185abd] border border-neutral-200 rounded-lg text-[11px] font-semibold flex items-center justify-center space-x-1 transition-colors cursor-pointer"
             >
-              <span>Open DOCX Engine</span>
+              <span>Open Word (.docx / .doc) Engine</span>
               <ArrowRight size={12} />
             </button>
           </div>
@@ -421,19 +470,27 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
           </div>
 
           <div className="space-y-2 pt-2 border-t border-neutral-100">
-            <button
-              onClick={() => onSwitchTab('pdf')}
-              className="w-full py-2 bg-[#dc2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors cursor-pointer shadow-xs"
-            >
-              <BookOpen size={13} />
-              <span>Open PDF Engine</span>
-            </button>
+            <label className="w-full py-2 bg-[#dc2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors cursor-pointer shadow-xs">
+              <FolderOpen size={13} />
+              <span>Scan / Import .pdf</span>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                onChange={(e) => {
+                  if (e.target.files?.[0]) processSelectedFile(e.target.files[0]);
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+            </label>
 
             <button
-              onClick={() => onSwitchTab('print')}
+              onClick={() => onSwitchTab('pdf')}
               className="w-full py-1.5 bg-neutral-50 hover:bg-red-50/60 text-neutral-700 hover:text-[#dc2626] border border-neutral-200 rounded-lg text-[11px] font-semibold flex items-center justify-center space-x-1 transition-colors cursor-pointer"
             >
-              <span>Open ULTIMATE Print Workstation</span>
+              <BookOpen size={12} />
+              <span>Open PDF Engine</span>
               <ArrowRight size={12} />
             </button>
           </div>
@@ -588,10 +645,10 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
                   const clipText = await navigator.clipboard.readText();
                   if (clipText && editor) {
                     const formatted = clipText
-                      .split('\n\n')
-                      .map((p) => `<p>${p.replace(/\n/g, '<br/>')}</p>`)
+                      .split(/\r?\n\r?\n/)
+                      .map((p) => `<p>${escapeHtmlText(p).replace(/\r?\n/g, '<br/>')}</p>`)
                       .join('');
-                    editor.commands.setContent(formatted || `<p>${clipText}</p>`);
+                    editor.commands.setContent(formatted || `<p>${escapeHtmlText(clipText)}</p>`);
                     onShowMessage('Pasted clipboard text into document!');
                     onClose();
                   }
@@ -702,7 +759,7 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
               onClick={() => {
                 if (editor) {
                   editor.chain().focus().setImage({
-                    src: 'https://images.unsplash.com/photo-1499750310107-5fef28a66643?w=800&auto=format&fit=crop',
+                    src: OFFLINE_SAMPLE_IMAGES.office,
                     alt: 'Sample Workspace Image',
                   }).run();
                   onShowMessage('Inserted sample workspace image!');

@@ -45,7 +45,11 @@ const SUPPORTED_LANGUAGES: LanguageOption[] = [
  * Free translation engine using Google Translate (gtx) with fallback to MyMemory API.
  * Requires 0 API keys and works directly via browser CORS.
  */
-async function translateText(text: string, targetCode: string): Promise<string> {
+async function translateText(
+  text: string,
+  targetCode: string,
+  signal?: AbortSignal
+): Promise<string> {
   const trimmed = text.trim();
   if (!trimmed) return '';
 
@@ -66,7 +70,27 @@ async function translateText(text: string, targetCode: string): Promise<string> 
 
   const translatedChunks: string[] = [];
 
+  const fetchWithTimeout = async (url: string, parentSignal?: AbortSignal, timeoutMs = 7000) => {
+    const reqController = new AbortController();
+    const onParentAbort = () => reqController.abort();
+    if (parentSignal) {
+      if (parentSignal.aborted) {
+        reqController.abort();
+      } else {
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
+    const timer = window.setTimeout(() => reqController.abort(), timeoutMs);
+    try {
+      return await fetch(url, { signal: reqController.signal });
+    } finally {
+      window.clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    }
+  };
+
   for (const chunk of chunks) {
+    if (signal?.aborted) break;
     if (!chunk.trim()) {
       translatedChunks.push('');
       continue;
@@ -77,7 +101,7 @@ async function translateText(text: string, targetCode: string): Promise<string> 
       const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
         targetCode
       )}&dt=t&q=${encodeURIComponent(chunk)}`;
-      const response = await fetch(gtxUrl);
+      const response = await fetchWithTimeout(gtxUrl, signal, 7000);
       if (response.ok) {
         const data = await response.json();
         if (Array.isArray(data) && Array.isArray(data[0])) {
@@ -86,8 +110,8 @@ async function translateText(text: string, targetCode: string): Promise<string> 
           continue;
         }
       }
-    } catch {
-      // ignore and try fallback
+    } catch (err: any) {
+      if (signal?.aborted) throw err;
     }
 
     // Fallback: MyMemory Free API
@@ -95,7 +119,7 @@ async function translateText(text: string, targetCode: string): Promise<string> 
       const myMemUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
         chunk
       )}&langpair=autodetect|${encodeURIComponent(targetCode)}`;
-      const fallbackRes = await fetch(myMemUrl);
+      const fallbackRes = await fetchWithTimeout(myMemUrl, signal, 7000);
       if (fallbackRes.ok) {
         const fbData = await fallbackRes.json();
         if (fbData.responseData?.translatedText) {
@@ -103,8 +127,8 @@ async function translateText(text: string, targetCode: string): Promise<string> 
           continue;
         }
       }
-    } catch {
-      // ignore
+    } catch (err: any) {
+      if (signal?.aborted) throw err;
     }
 
     // If both failed, keep original chunk
@@ -197,25 +221,51 @@ export const TranslateSidebar: React.FC<TranslateSidebarProps> = ({
       clearTimeout(debounceTimerRef.current);
     }
 
+    const controller = new AbortController();
     setLoading(true);
     debounceTimerRef.current = setTimeout(async () => {
       try {
-        const result = await translateText(originalText, selectedLang.code);
-        setTranslatedText(result);
-      } catch (err) {
-        console.error('Translation error:', err);
-        setTranslatedText('Translation failed. Please try again.');
+        const result = await translateText(originalText, selectedLang.code, controller.signal);
+        if (!controller.signal.aborted) {
+          setTranslatedText(result);
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.error('Translation error:', err);
+          setTranslatedText('Translation failed. Please try again.');
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     }, 400);
 
     return () => {
+      controller.abort();
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
       }
     };
   }, [originalText, selectedLang.code]);
+
+  useEffect(() => {
+    if (!replaced) return;
+    const t = setTimeout(() => setReplaced(false), 2000);
+    return () => clearTimeout(t);
+  }, [replaced]);
+
+  useEffect(() => {
+    if (!inserted) return;
+    const t = setTimeout(() => setInserted(false), 2000);
+    return () => clearTimeout(t);
+  }, [inserted]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
 
   // Action 1: Replace Selection / Document
   const handleReplace = () => {
@@ -234,7 +284,6 @@ export const TranslateSidebar: React.FC<TranslateSidebarProps> = ({
     }
 
     setReplaced(true);
-    setTimeout(() => setReplaced(false), 2000);
   };
 
   // Action 2: Insert at End
@@ -249,7 +298,6 @@ export const TranslateSidebar: React.FC<TranslateSidebarProps> = ({
       .run();
 
     setInserted(true);
-    setTimeout(() => setInserted(false), 2000);
   };
 
   // Action 3: Copy
@@ -257,7 +305,6 @@ export const TranslateSidebar: React.FC<TranslateSidebarProps> = ({
     if (!translatedText.trim()) return;
     navigator.clipboard.writeText(translatedText);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
   };
 
   // Action 4: Clear

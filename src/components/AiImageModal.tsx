@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Editor } from '@tiptap/react';
+import { OFFLINE_SAMPLE_IMAGES } from '../utils/offlineSampleAssets';
 import {
   Sparkles,
   Wand2,
@@ -16,7 +17,17 @@ import {
   Layers,
   ArrowRight,
   Zap,
+  Key,
+  Trash2,
 } from 'lucide-react';
+import {
+  deleteLocalGeminiApiKey,
+  GEMINI_KEY_CHANGED_EVENT,
+  generateImageWithLocalGemini,
+  getLocalGeminiApiKey,
+  MissingLocalApiKeyError,
+  saveLocalGeminiApiKey,
+} from '../utils/localGeminiClient';
 
 export interface AiImageModalProps {
   isOpen: boolean;
@@ -59,38 +70,14 @@ const INSPIRATION_PROMPTS = [
   'Futuristic smart city with eco-friendly vertical gardens and transport',
 ];
 
-// Curated demo image library mapped by topic keywords
+// Curated local SVG demo image library mapped by topic keywords (100% offline)
 const CURATED_DEMO_COLLECTION: Record<string, string[]> = {
-  office: [
-    'https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1497215728101-856f4ea42174?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1200&q=80',
-  ],
-  finance: [
-    'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1590283603385-17ffb3a7f29f?auto=format&fit=crop&w=1200&q=80',
-  ],
-  tech: [
-    'https://images.unsplash.com/photo-1555066931-4365d14bab8c?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=1200&q=80',
-  ],
-  nature: [
-    'https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1200&q=80',
-  ],
-  architecture: [
-    'https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=1200&q=80',
-  ],
-  default: [
-    'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?auto=format&fit=crop&w=1200&q=80',
-    'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
-  ],
+  office: [OFFLINE_SAMPLE_IMAGES.office, OFFLINE_SAMPLE_IMAGES.team],
+  finance: [OFFLINE_SAMPLE_IMAGES.analytics, OFFLINE_SAMPLE_IMAGES.office],
+  tech: [OFFLINE_SAMPLE_IMAGES.code, OFFLINE_SAMPLE_IMAGES.datacenter],
+  nature: [OFFLINE_SAMPLE_IMAGES.nature, OFFLINE_SAMPLE_IMAGES.architecture],
+  architecture: [OFFLINE_SAMPLE_IMAGES.architecture, OFFLINE_SAMPLE_IMAGES.design],
+  default: [OFFLINE_SAMPLE_IMAGES.abstract, OFFLINE_SAMPLE_IMAGES.design],
 };
 
 function pickCuratedDemoImage(prompt: string): string {
@@ -131,16 +118,39 @@ export const AiImageModal: React.FC<AiImageModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [quotaExceededNotice, setQuotaExceededNotice] = useState<boolean>(false);
   const [altText, setAltText] = useState('');
+  const [localKey, setLocalKey] = useState<string>(() => getLocalGeminiApiKey());
+  const [tempKey, setTempKey] = useState('');
+  const [showKeyBox, setShowKeyBox] = useState(false);
+  const demoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
 
-  // Reset state when opened
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (demoTimerRef.current) {
+        clearTimeout(demoTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Reset state when opened and keep local key synced
+  useEffect(() => {
+    const sync = () => setLocalKey(getLocalGeminiApiKey());
+    window.addEventListener(GEMINI_KEY_CHANGED_EVENT, sync);
+    window.addEventListener('storage', sync);
     if (isOpen) {
+      sync();
       if (!prompt) {
         setPrompt(INSPIRATION_PROMPTS[0]);
       }
       setErrorMessage(null);
       setQuotaExceededNotice(false);
     }
+    return () => {
+      window.removeEventListener(GEMINI_KEY_CHANGED_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -161,7 +171,11 @@ export const AiImageModal: React.FC<AiImageModalProps> = ({
     if (currentMode === 'demo') {
       // Demo Studio generation
       try {
-        await new Promise((r) => setTimeout(r, 600)); // Smooth natural experience
+        await new Promise<void>((resolve) => {
+          if (demoTimerRef.current) clearTimeout(demoTimerRef.current);
+          demoTimerRef.current = setTimeout(() => resolve(), 600);
+        });
+        if (!isMountedRef.current) return;
         const demoUrl = pickCuratedDemoImage(cleanPrompt);
         setGeneratedImageUrl(demoUrl);
         setGenerationMeta({
@@ -170,40 +184,52 @@ export const AiImageModal: React.FC<AiImageModalProps> = ({
         });
         if (!altText) setAltText(cleanPrompt);
       } catch (e: any) {
-        setErrorMessage('Failed to generate demo image.');
+        if (isMountedRef.current) setErrorMessage('Failed to generate demo image.');
       } finally {
-        setIsGenerating(false);
+        if (isMountedRef.current) setIsGenerating(false);
       }
       return;
     }
 
-    // Gemini API generation via backend proxy
+    // Direct client-side Gemini API generation using user's local key
+    const activeKey = (localKey || getLocalGeminiApiKey()).trim();
+    if (!activeKey) {
+      setShowKeyBox(true);
+      setErrorMessage(
+        'No local Gemini API key saved on this device. Add your personal key above (stored locally only) or switch to AI Demo Studio.'
+      );
+      setIsGenerating(false);
+      return;
+    }
+
     try {
-      const response = await fetch('/api/gemini/generate-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: cleanPrompt,
-          aspectRatio,
-          style: selectedStyle,
-        }),
+      const result = await generateImageWithLocalGemini({
+        prompt: cleanPrompt,
+        aspectRatio,
+        style: selectedStyle,
+        apiKey: activeKey,
       });
 
-      const data = await response.json();
+      setGeneratedImageUrl(result.imageUrl);
+      setGenerationMeta({
+        source: 'Gemini AI (Local Key)',
+        model: result.model,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
+      if (!altText) setAltText(cleanPrompt);
+      if (onNotify) onNotify('✨ Image generated directly via your local Gemini key!');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to generate image with Gemini API.';
+      const isQuota =
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('quota') ||
+        msg.includes('429');
 
-      if (response.ok && data.success && data.imageUrl) {
-        setGeneratedImageUrl(data.imageUrl);
-        setGenerationMeta({
-          source: 'Gemini AI API',
-          model: data.model || 'gemini-3.1-flash-lite-image',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        });
-        if (!altText) setAltText(cleanPrompt);
-        if (onNotify) onNotify('✨ Image generated successfully via Gemini API!');
-      } else if (data.isQuota || response.status === 429) {
-        // Quota / Free tier limit notice
+      if (err instanceof MissingLocalApiKeyError) {
+        setShowKeyBox(true);
+        setErrorMessage(msg);
+      } else if (isQuota) {
         setQuotaExceededNotice(true);
-        // Seamless fallback to AI Demo Studio so user is never blocked
         const demoUrl = pickCuratedDemoImage(cleanPrompt);
         setGeneratedImageUrl(demoUrl);
         setGenerationMeta({
@@ -212,20 +238,16 @@ export const AiImageModal: React.FC<AiImageModalProps> = ({
         });
         if (!altText) setAltText(cleanPrompt);
       } else {
-        setErrorMessage(data.error || 'Failed to generate image with Gemini API.');
+        console.warn('Local Gemini image generation error, falling back to Demo Studio:', err);
+        setErrorMessage(`${msg} — Switched to AI Demo Studio preview.`);
+        const demoUrl = pickCuratedDemoImage(cleanPrompt);
+        setGeneratedImageUrl(demoUrl);
+        setGenerationMeta({
+          source: 'AI Demo Studio (Offline Fallback)',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        });
+        if (!altText) setAltText(cleanPrompt);
       }
-    } catch (err: any) {
-      console.warn('Gemini endpoint error, falling back to Demo Studio:', err);
-      setErrorMessage(
-        'Server endpoint unavailable or rate limited. Using AI Demo Studio instead.'
-      );
-      const demoUrl = pickCuratedDemoImage(cleanPrompt);
-      setGeneratedImageUrl(demoUrl);
-      setGenerationMeta({
-        source: 'AI Demo Studio (Offline Fallback)',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      });
-      if (!altText) setAltText(cleanPrompt);
     } finally {
       setIsGenerating(false);
     }
@@ -322,12 +344,88 @@ export const AiImageModal: React.FC<AiImageModalProps> = ({
           <div className="hidden sm:flex items-center space-x-2 text-[11px] text-neutral-500">
             <span className="flex items-center">
               <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5"></span>
-              TipTap Media Ready
+              100% Local-First
             </span>
             <span>&bull;</span>
-            <span>Lazyloaded on demand</span>
+            <span>No server storage</span>
           </div>
         </div>
+
+        {/* Local-Only Gemini API Key Bar (when Gemini mode active) */}
+        {activeMode === 'gemini' && (
+          <div className="px-5 py-2 bg-purple-50/70 border-b border-purple-200/80 text-xs space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center space-x-1.5 text-neutral-700 truncate">
+                <Key size={12} className="text-purple-600 shrink-0" />
+                {localKey ? (
+                  <span>
+                    Local Key (Browser Only):{' '}
+                    <span className="font-mono font-semibold text-neutral-900">
+                      ••••{localKey.slice(-4)}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-amber-800 font-medium">
+                    No local Gemini key saved — add your own key or use AI Demo Studio.
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowKeyBox((v) => !v)}
+                  className="text-[11px] font-semibold text-purple-700 hover:underline cursor-pointer"
+                >
+                  {localKey ? (showKeyBox ? 'Hide' : 'Change Key') : (showKeyBox ? 'Close' : 'Add Local Key')}
+                </button>
+                {localKey && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteLocalGeminiApiKey();
+                      setLocalKey('');
+                      setTempKey('');
+                    }}
+                    title="Delete API key from this browser"
+                    className="flex items-center space-x-0.5 text-[11px] font-semibold text-red-600 hover:text-red-700 cursor-pointer"
+                  >
+                    <Trash2 size={11} />
+                    <span>Delete Key</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showKeyBox && (
+              <div className="flex items-center space-x-2 pt-1">
+                <input
+                  type="password"
+                  value={tempKey}
+                  onChange={(e) => setTempKey(e.target.value)}
+                  placeholder="AIzaSy... (stored locally in this browser only)"
+                  className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-purple-300 rounded-md focus:outline-none focus:ring-1 focus:ring-purple-600"
+                />
+                <button
+                  type="button"
+                  disabled={!tempKey.trim()}
+                  onClick={() => {
+                    const saved = saveLocalGeminiApiKey(tempKey);
+                    if (saved) {
+                      setLocalKey(saved);
+                      setTempKey('');
+                      setShowKeyBox(false);
+                      setErrorMessage(null);
+                    }
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold text-white bg-purple-600 hover:bg-purple-700 disabled:opacity-50 rounded-md cursor-pointer"
+                >
+                  Save Locally
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Modal Body: Left controls & Right live preview */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 grid grid-cols-1 md:grid-cols-12 gap-5">
@@ -537,7 +635,7 @@ export const AiImageModal: React.FC<AiImageModalProps> = ({
         {/* Modal Footer */}
         <div className="px-5 py-3 bg-neutral-100 border-t border-neutral-200 flex items-center justify-between">
           <div className="text-[11px] text-neutral-500 flex items-center space-x-2">
-            <span>Powered by Gemini 3.8 &amp; Nedit Core</span>
+            <span>100% Local-First &bull; Keys stay in your browser</span>
           </div>
 
           <div className="flex items-center space-x-2">

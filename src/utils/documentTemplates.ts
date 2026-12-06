@@ -1012,6 +1012,14 @@ export function deleteCustomTemplate(id: string): void {
 
 // Helper: Export a template one-by-one in simple HTML format
 export function exportTemplateAsHtml(template: DocumentTemplate): void {
+  const esc = (v: string) =>
+    v
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
   const safeName = (template.title || 'template')
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, '_');
@@ -1024,10 +1032,10 @@ export function exportTemplateAsHtml(template: DocumentTemplate): void {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${template.title}</title>
-  <meta name="description" content="${template.description || 'Document Template'}" />
-  <meta name="template-category" content="${template.category}" />
-  <meta name="template-author" content="${template.settings?.author || 'Word Processor'}" />
+  <title>${esc(template.title || 'Template')}</title>
+  <meta name="description" content="${esc(template.description || 'Document Template')}" />
+  <meta name="template-category" content="${esc(template.category || 'CUSTOM')}" />
+  <meta name="template-author" content="${esc(template.settings?.author || 'Word Processor')}" />
   <style>
     body {
       font-family: Calibri, 'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif;
@@ -1067,6 +1075,7 @@ export function exportTemplateAsHtml(template: DocumentTemplate): void {
 
 // Helper: Import a template from simple HTML format
 export async function importTemplateFromHtml(file: File): Promise<DocumentTemplate> {
+  const { escapeHtmlText, sanitizeImportedHtml } = await import('./htmlSanitizer');
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -1082,19 +1091,21 @@ export async function importTemplateFromHtml(file: File): Promise<DocumentTempla
         }
 
         // Extract category if present
-        let categoryMeta = doc.querySelector('meta[name="template-category"]')?.getAttribute('content');
+        const categoryMeta = doc.querySelector('meta[name="template-category"]')?.getAttribute('content');
         let category: DocumentTemplate['category'] = 'CUSTOM';
         if (categoryMeta && ['PERSONAL', 'BUSINESS', 'REPORTS', 'THEMES', 'CUSTOM'].includes(categoryMeta.toUpperCase())) {
           category = categoryMeta.toUpperCase() as DocumentTemplate['category'];
         }
 
-        // Extract description
-        let description = doc.querySelector('meta[name="description"]')?.getAttribute('content') || `Imported from ${file.name}`;
+        // Extract author & description
+        const authorMeta = doc.querySelector('meta[name="template-author"]')?.getAttribute('content')?.trim();
+        const description = doc.querySelector('meta[name="description"]')?.getAttribute('content') || `Imported from ${file.name}`;
 
-        // Extract body content
-        let content = doc.body ? doc.body.innerHTML : text;
+        // Extract & sanitize body content
+        const rawBody = doc.body ? doc.body.innerHTML : '';
+        let content = sanitizeImportedHtml(rawBody);
         if (!content || content.trim() === '') {
-          content = `<p>${text}</p>`;
+          content = `<p>${escapeHtmlText(text)}</p>`;
         }
 
         const newTemplate = saveCustomTemplate({
@@ -1104,6 +1115,7 @@ export async function importTemplateFromHtml(file: File): Promise<DocumentTempla
           content,
           settings: {
             title,
+            ...(authorMeta ? { author: authorMeta } : {}),
           },
         });
 

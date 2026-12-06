@@ -1,3 +1,5 @@
+import { OFFLINE_SAMPLE_IMAGES } from './offlineSampleAssets';
+
 export const initialDocumentContent = `
 <h1 style="text-align: center; color: #185abd; margin-bottom: 4px;">ANNUAL STRATEGIC REPORT &amp; TECHNOLOGY ROADMAP</h1>
 <p style="text-align: center; color: #595959; font-size: 14px; margin-top: 0px;"><em>Prepared by Executive Strategy Group &bull; Version 4.2 &bull; Confidential</em></p>
@@ -7,7 +9,7 @@ export const initialDocumentContent = `
 <h2 style="color: #2b579a;">1. Executive Summary</h2>
 <p>This strategic document outlines our key technological advancements, operational milestones, and investment priorities for the upcoming fiscal cycle. Over the preceding four quarters, our teams have achieved an exceptional <strong>34% increase</strong> in cloud deployment velocity while maintaining a <mark style="background-color: #fef08a;">99.98% reliability uptime SLA</mark>.</p>
 
-<p style="text-align: center;"><img src="https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=900&q=80" alt="Industrial Engineering and Safety Operations" data-alignment="center" style="width: 100%; max-width: 100%; border-radius: 6px;" /></p>
+<p style="text-align: center;"><img src="${OFFLINE_SAMPLE_IMAGES.office}" alt="Industrial Engineering and Safety Operations" data-alignment="center" style="width: 100%; max-width: 100%; border-radius: 6px;" /></p>
 
 <blockquote>
   <p><strong>Strategic Mandate:</strong> "Empowering cross-functional teams with modern collaboration infrastructure remains the single highest leverage investment for sustained organizational growth."</p>

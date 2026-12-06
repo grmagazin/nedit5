@@ -1,8 +1,11 @@
 /**
  * aiRewriteService.ts
  * Smart, Safe AI Document & Selection Rewrite Service.
- * Powered by Gemini 3.8 Flash with a high-fidelity local safe linguistic engine fallback.
+ * 100% Local-First: calls Gemini directly from the browser using the user's local API key,
+ * with a high-fidelity local safe linguistic engine fallback.
  */
+
+import { generateTextWithLocalGemini, getLocalGeminiApiKey } from './localGeminiClient';
 
 export type RewriteTone =
   | 'safe_optimize'
@@ -166,7 +169,7 @@ export function localSafeOptimize(text: string, tone: RewriteTone, customInstruc
 }
 
 /**
- * Execute real Safe AI Rewrite using Gemini 3.8 Flash with full error recovery.
+ * Execute real Safe AI Rewrite using Gemini 4 Hydrogen with full error recovery.
  */
 export async function generateSafeRewrite(
   inputText: string,
@@ -209,23 +212,15 @@ CRITICAL RULES:
 3. Strictly preserve all factual assertions, proper nouns, numerical figures, and citations.
 4. If the text is in Greek, maintain natural, grammatically correct Greek. If in English, maintain natural English.`;
 
-  try {
-    const response = await fetch('/api/gemini/generate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { 'x-gemini-api-key': apiKey } : {}),
-      },
-      body: JSON.stringify({
+  const resolvedKey = (apiKey || getLocalGeminiApiKey()).trim();
+
+  if (resolvedKey) {
+    try {
+      let text = await generateTextWithLocalGemini({
         prompt: `Please rewrite the following text according to your system instructions:\n\n"""\n${original}\n"""`,
         systemInstruction,
-        apiKey: apiKey || undefined,
-      }),
-    });
-
-    if (response.ok) {
-      const data = await response.json();
-      let text = (data.text || '').trim();
+        apiKey: resolvedKey,
+      });
 
       // Clean any accidental markdown code fences if model enclosed it
       if (text.startsWith('```') && text.endsWith('```')) {
@@ -244,16 +239,12 @@ CRITICAL RULES:
           reductionPercent,
           tone,
           isAiGenerated: true,
-          notes: 'Enhanced via Gemini 3.8 Flash',
+          notes: 'Enhanced via Gemini 4 Hydrogen (Local Key)',
         };
       }
+    } catch (err: any) {
+      console.warn('Local Gemini request failed, activating Safe Local Optimizer:', err?.message);
     }
-
-    // If server responded with error, grab detail if possible
-    const errData = await response.json().catch(() => null);
-    console.warn('Gemini endpoint returned error, falling back to Safe Local Optimizer:', errData?.error);
-  } catch (err: any) {
-    console.warn('Network or API call failed, activating Safe Local Optimizer:', err?.message);
   }
 
   // Fallback to Safe Local Linguistic Engine

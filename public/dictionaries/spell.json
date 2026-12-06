@@ -1,0 +1,196 @@
+{
+  "version": 2,
+  "type": "spell-dictionary",
+  "updatedAt": "2026-11-27T00:00:00.000Z",
+  "entries": {
+    "targer": {
+      "correction": "larger",
+      "suggestions": ["larger", "target", "Target", "tagger", "tarter"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "comand": {
+      "correction": "command",
+      "suggestions": ["command", "common"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "paragrap": {
+      "correction": "paragraph",
+      "suggestions": ["paragraph", "paragraphs", "paragraphic"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "pargrgraph": {
+      "correction": "paragraph",
+      "suggestions": ["paragraph", "paragraphs"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "paragrph": {
+      "correction": "paragraph",
+      "suggestions": ["paragraph", "paragraphs"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "paragraf": {
+      "correction": "paragraph",
+      "suggestions": ["paragraph", "paragraphs"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "selecton": {
+      "correction": "selection",
+      "suggestions": ["selection", "selections", "section"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "selecction": {
+      "correction": "selection",
+      "suggestions": ["selection", "selections"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "selectin": {
+      "correction": "selection",
+      "suggestions": ["selection", "select in"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "seletion": {
+      "correction": "selection",
+      "suggestions": ["selection", "sedition", "section"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "teaget": {
+      "correction": "target",
+      "suggestions": ["target", "tea get"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "lemect": {
+      "correction": "select",
+      "suggestions": ["select", "detect"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "foculed": {
+      "correction": "focused",
+      "suggestions": ["focused", "fouled"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "ech": {
+      "correction": "each",
+      "suggestions": ["each", "echo"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "exelent": {
+      "correction": "excellent",
+      "suggestions": ["excellent"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "libraies": {
+      "correction": "libraries",
+      "suggestions": ["libraries"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "cheker": {
+      "correction": "checker",
+      "suggestions": ["checker"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "aligment": {
+      "correction": "alignment",
+      "suggestions": ["alignment"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "sute": {
+      "correction": "sure",
+      "suggestions": ["sure", "suite"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "ececute": {
+      "correction": "execute",
+      "suggestions": ["execute"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "recieve": {
+      "correction": "receive",
+      "suggestions": ["receive"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "seperate": {
+      "correction": "separate",
+      "suggestions": ["separate"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "untill": {
+      "correction": "until",
+      "suggestions": ["until"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "occured": {
+      "correction": "occurred",
+      "suggestions": ["occurred"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "truely": {
+      "correction": "truly",
+      "suggestions": ["truly"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "wich": {
+      "correction": "which",
+      "suggestions": ["which"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    },
+    "definately": {
+      "correction": "definitely",
+      "suggestions": ["definitely"],
+      "count": 1,
+      "source": "system",
+      "updatedAt": "2026-11-27T00:00:00.000Z"
+    }
+  }
+}

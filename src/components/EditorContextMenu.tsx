@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, Suspense, lazy } from 'react';
 import { createPortal } from 'react-dom';
 import { Editor } from '@tiptap/react';
 import { cleanAllSpacing } from '../utils/spacingUtils';
+import { escapeHtmlText } from '../utils/htmlSanitizer';
 import {
   Undo2,
   Redo2,
@@ -33,14 +34,22 @@ import {
   Wand2,
   Image as ImageIcon,
 } from 'lucide-react';
+import type { ClickedSpellTarget } from '../utils/spellHighlightManager';
+
+const SpellContextMenuSection = lazy(() =>
+  import('./SpellContextMenuSection').then((m) => ({ default: m.SpellContextMenuSection }))
+);
 
 interface EditorContextMenuProps {
   editor: Editor | null;
   isOpen: boolean;
   position: { x: number; y: number };
+  isSpellCheckActive?: boolean;
+  spellTarget?: ClickedSpellTarget | null;
   onClose: () => void;
   onOpenLinkModal?: () => void;
   onOpenImageWizard?: () => void;
+  onOpenSpellCheckPane?: () => void;
   linkedImageMode?: boolean;
 }
 
@@ -50,13 +59,28 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
   editor,
   isOpen,
   position,
+  isSpellCheckActive,
+  spellTarget,
   onClose,
   onOpenLinkModal,
   onOpenImageWizard,
+  onOpenSpellCheckPane,
   linkedImageMode,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const [activeSubmenu, setActiveSubmenu] = useState<SubmenuType>(null);
+  const [showBookmarkInput, setShowBookmarkInput] = useState(false);
+  const [bookmarkName, setBookmarkName] = useState('section-anchor');
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  // Reset transient inline states whenever menu closes
+  useEffect(() => {
+    if (!isOpen) {
+      setActiveSubmenu(null);
+      setShowBookmarkInput(false);
+      setConfirmReset(false);
+    }
+  }, [isOpen]);
 
   // Click outside and escape key handling
   useEffect(() => {
@@ -85,20 +109,72 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
     };
   }, [isOpen, onClose]);
 
-  if (!isOpen || !editor) return null;
-
-  // Immediate clamp calculation for zero-latency, instant display
-  const estimatedWidth = 470;
-  const estimatedHeight = 440;
+  const activeSpellTarget = isSpellCheckActive ? spellTarget : null;
   const padding = 8;
-  const left = Math.min(
+  const estimatedWidth = 470;
+  const estimatedHeight = activeSpellTarget ? 590 : 440;
+  const initialLeft = Math.min(
     position.x,
     Math.max(padding, window.innerWidth - estimatedWidth - padding)
   );
-  const top = Math.min(
+  const initialTop = Math.min(
     position.y,
     Math.max(padding, window.innerHeight - estimatedHeight - padding)
   );
+
+  const [measuredCoords, setMeasuredCoords] = useState<{ left: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!isOpen || !editor) {
+      setMeasuredCoords(null);
+      return;
+    }
+
+    const recalcPosition = () => {
+      const el = menuRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const width = rect.width || estimatedWidth;
+      const height = rect.height || estimatedHeight;
+      const clampedLeft = Math.max(
+        padding,
+        Math.min(position.x, window.innerWidth - width - padding)
+      );
+      const clampedTop = Math.max(
+        padding,
+        Math.min(position.y, window.innerHeight - height - padding)
+      );
+      setMeasuredCoords((prev) =>
+        prev && prev.left === clampedLeft && prev.top === clampedTop
+          ? prev
+          : { left: clampedLeft, top: clampedTop }
+      );
+    };
+
+    recalcPosition();
+
+    const el = menuRef.current;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(recalcPosition);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [
+    isOpen,
+    editor,
+    position.x,
+    position.y,
+    activeSpellTarget,
+    showBookmarkInput,
+    linkedImageMode,
+    estimatedWidth,
+    estimatedHeight,
+  ]);
+
+  if (!isOpen || !editor) return null;
+
+  const left = measuredCoords ? measuredCoords.left : initialLeft;
+  const top = measuredCoords ? measuredCoords.top : initialTop;
 
   // Actions
   const handleCut = () => {
@@ -163,15 +239,16 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
   };
 
   const handleInsertBookmark = () => {
-    const name = window.prompt('Bookmark / Anchor Name:', 'section-anchor');
-    if (name) {
-      const id = name.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
-      editor
-        .chain()
-        .focus()
-        .insertContent(`<span id="${id}" class="anchor-bookmark text-[#185abd] font-medium" title="Bookmark: #${id}">🔖 [${name}]</span> `)
-        .run();
-    }
+    const cleanName = bookmarkName.trim();
+    if (!cleanName) return;
+    const id = cleanName.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    const safeLabel = escapeHtmlText(cleanName);
+    editor
+      .chain()
+      .focus()
+      .insertContent(`<span id="${id}" class="anchor-bookmark text-[#185abd] font-medium" title="Bookmark: #${id}">🔖 [${safeLabel}]</span> `)
+      .run();
+    setShowBookmarkInput(false);
     onClose();
   };
 
@@ -208,9 +285,12 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
   };
 
   const handleResetToEmpty = () => {
-    if (window.confirm('Clear all document content and reset to empty?')) {
-      editor.commands.setContent('<p></p>');
+    if (!confirmReset) {
+      setConfirmReset(true);
+      return;
     }
+    editor.commands.setContent('<p></p>');
+    setConfirmReset(false);
     onClose();
   };
 
@@ -235,7 +315,7 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
   return createPortal(
     <div
       ref={menuRef}
-      className="fixed flex flex-row bg-white rounded-xl shadow-[0_20px_60px_rgba(0,0,0,0.25)] border border-neutral-300 text-[#374151] select-none no-print divide-x divide-neutral-100 font-sans text-[13px] animate-in fade-in zoom-in-95 duration-75"
+      className="fixed flex flex-col bg-white rounded-xl shadow-[0_20px_60px_rgba(0,0,0,0.25)] border border-neutral-300 text-[#374151] select-none no-print font-sans text-[13px] animate-in fade-in zoom-in-95 duration-75"
       style={{
         position: 'fixed',
         top: `${top}px`,
@@ -246,9 +326,24 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* ========================================================= */}
-      {/* COLUMN 1: LEFT COLUMN                                      */}
+      {/* LAZY-LOADED RIGHT-CLICK SPELLING MENU (ONLY WHEN ACTIVE)  */}
       {/* ========================================================= */}
-      <div className={`w-[235px] p-2 flex flex-col justify-start relative ${isCol1Active ? 'z-30' : 'z-10'}`}>
+      {activeSpellTarget && (
+        <Suspense fallback={null}>
+          <SpellContextMenuSection
+            editor={editor}
+            spellTarget={activeSpellTarget}
+            onClose={onClose}
+            onOpenSpellCheckPane={onOpenSpellCheckPane}
+          />
+        </Suspense>
+      )}
+
+      <div className="flex flex-row divide-x divide-neutral-100">
+        {/* ========================================================= */}
+        {/* COLUMN 1: LEFT COLUMN                                      */}
+        {/* ========================================================= */}
+        <div className={`w-[235px] p-2 flex flex-col justify-start relative ${isCol1Active ? 'z-30' : 'z-10'}`}>
         {/* IMAGE ACTIONS (when image is active or linkedImageMode) */}
         {(editor.isActive('image') || linkedImageMode) && (
           <div className="mb-2 pb-2 border-b border-neutral-100 bg-emerald-50/50 p-1.5 rounded-md border border-emerald-200/60">
@@ -685,13 +780,51 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
         </button>
 
         {/* Bookmark / Anchor... */}
-        <button
-          onClick={handleInsertBookmark}
-          className="flex items-center space-x-2.5 w-full px-2 py-1.5 rounded hover:bg-neutral-100/80 transition-colors text-left group cursor-pointer"
-        >
-          <Bookmark size={14} className="text-neutral-500 group-hover:text-neutral-800" />
-          <span className="text-neutral-700">Bookmark / Anchor...</span>
-        </button>
+        {!showBookmarkInput ? (
+          <button
+            type="button"
+            onClick={() => {
+              setBookmarkName('section-anchor');
+              setShowBookmarkInput(true);
+            }}
+            className="flex items-center space-x-2.5 w-full px-2 py-1.5 rounded hover:bg-neutral-100/80 transition-colors text-left group cursor-pointer"
+          >
+            <Bookmark size={14} className="text-neutral-500 group-hover:text-neutral-800" />
+            <span className="text-neutral-700">Bookmark / Anchor...</span>
+          </button>
+        ) : (
+          <div className="px-2 py-1.5 bg-blue-50/70 border border-blue-200 rounded my-1 space-y-1">
+            <input
+              type="text"
+              autoFocus
+              value={bookmarkName}
+              onChange={(e) => setBookmarkName(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') handleInsertBookmark();
+                if (e.key === 'Escape') setShowBookmarkInput(false);
+              }}
+              placeholder="section-anchor"
+              className="w-full px-1.5 py-0.5 text-[11px] border border-blue-300 rounded bg-white text-neutral-800 focus:outline-none"
+            />
+            <div className="flex items-center justify-end gap-1">
+              <button
+                type="button"
+                onClick={() => setShowBookmarkInput(false)}
+                className="px-1.5 py-0.5 text-[10px] text-neutral-600 hover:bg-neutral-200 rounded cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleInsertBookmark}
+                className="px-2 py-0.5 text-[10px] bg-[#185abd] text-white font-semibold rounded hover:bg-blue-700 cursor-pointer"
+              >
+                Insert
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Callout Box with NEW badge */}
         <button
@@ -851,11 +984,16 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
           </button>
 
           <button
+            type="button"
             onClick={handleResetToEmpty}
-            className="flex items-center space-x-2.5 w-full px-2 py-1.5 rounded hover:bg-red-50 text-red-500 transition-colors text-left group cursor-pointer"
+            className={`flex items-center space-x-2.5 w-full px-2 py-1.5 rounded transition-colors text-left group cursor-pointer ${
+              confirmReset ? 'bg-red-600 text-white hover:bg-red-700' : 'hover:bg-red-50 text-red-500'
+            }`}
           >
-            <Trash2 size={14} className="text-red-500" />
-            <span className="font-normal text-red-500">Reset to Empty</span>
+            <Trash2 size={14} className={confirmReset ? 'text-white' : 'text-red-500'} />
+            <span className={`font-normal ${confirmReset ? 'text-white font-semibold' : 'text-red-500'}`}>
+              {confirmReset ? 'Confirm Clear All?' : 'Reset to Empty'}
+            </span>
           </button>
 
           {/* Delete Block (Last in list on right side) */}
@@ -867,6 +1005,7 @@ export const EditorContextMenu: React.FC<EditorContextMenuProps> = ({
             <span className="font-normal text-red-500">Delete Block</span>
           </button>
         </div>
+      </div>
       </div>
     </div>,
     document.body

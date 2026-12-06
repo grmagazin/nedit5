@@ -34,6 +34,14 @@ import {
   countWords,
   RewriteResult,
 } from '../utils/aiRewriteService';
+import {
+  deleteLocalGeminiApiKey,
+  GEMINI_KEY_CHANGED_EVENT,
+  generateTextWithLocalGemini,
+  getLocalGeminiApiKey,
+  MissingLocalApiKeyError,
+  saveLocalGeminiApiKey,
+} from '../utils/localGeminiClient';
 
 export type ThemeMode = 'light' | 'canvasDark' | 'fullDark' | 'sepia';
 
@@ -66,13 +74,19 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
     return initialIntent === 'rewrite' ? 'rewrite' : 'chat';
   });
 
-  const [apiKey, setApiKey] = useState<string>(() => {
-    return (
-      localStorage.getItem('gemini_api_key') ||
-      (import.meta as any).env?.VITE_GEMINI_API_KEY ||
-      (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY || '' : '')
-    );
-  });
+  const [apiKey, setApiKey] = useState<string>(() => getLocalGeminiApiKey());
+  const fetchAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const syncKey = () => setApiKey(getLocalGeminiApiKey());
+    window.addEventListener(GEMINI_KEY_CHANGED_EVENT, syncKey);
+    window.addEventListener('storage', syncKey);
+    return () => {
+      window.removeEventListener(GEMINI_KEY_CHANGED_EVENT, syncKey);
+      window.removeEventListener('storage', syncKey);
+      fetchAbortRef.current?.abort();
+    };
+  }, []);
   const [tempApiKey, setTempApiKey] = useState('');
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [inputQuery, setInputQuery] = useState('');
@@ -174,18 +188,30 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
     }
   }, [messages, loading, activeTab]);
 
+  useEffect(() => {
+    if (!copiedId) return;
+    const t = setTimeout(() => setCopiedId(null), 2000);
+    return () => clearTimeout(t);
+  }, [copiedId]);
+
+  useEffect(() => {
+    if (!insertedId) return;
+    const t = setTimeout(() => setInsertedId(null), 2500);
+    return () => clearTimeout(t);
+  }, [insertedId]);
+
   const handleSaveApiKey = () => {
-    const cleanKey = tempApiKey.trim();
+    const cleanKey = saveLocalGeminiApiKey(tempApiKey);
     if (!cleanKey) return;
-    localStorage.setItem('gemini_api_key', cleanKey);
     setApiKey(cleanKey);
     setTempApiKey('');
     setShowKeyInput(false);
   };
 
   const handleClearApiKey = () => {
-    localStorage.removeItem('gemini_api_key');
+    deleteLocalGeminiApiKey();
     setApiKey('');
+    setTempApiKey('');
     setShowKeyInput(true);
   };
 
@@ -255,6 +281,15 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
     actionLabel?: string,
     selectionSnapshot?: string
   ) => {
+    const activeKey = (apiKey || getLocalGeminiApiKey()).trim();
+    if (!activeKey) {
+      setShowKeyInput(true);
+      pushAssistantNotice(
+        '🔑 No local Gemini API key is saved on this device. Add your personal Gemini API key above (stored only in this browser, never on any server), or use the "AI Rewrite & Tone" tab offline.'
+      );
+      return;
+    }
+
     const userMsgId = Date.now().toString();
     const newMessages: Message[] = [
       ...messages,
@@ -271,44 +306,42 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
     setLoading(true);
 
     try {
-      const response = await fetch('/api/gemini/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: userPrompt,
-          systemInstruction,
-          apiKey: apiKey || undefined,
-        }),
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
+      const responseText = await generateTextWithLocalGemini({
+        prompt: userPrompt,
+        systemInstruction,
+        apiKey: activeKey,
+        signal: controller.signal,
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        if (response.status === 400 && data.error?.includes('API key')) {
-          setShowKeyInput(true);
-        }
-        throw new Error(data.error || 'Failed to generate response from Gemini API');
-      }
-
-      const responseText = data.text || 'No response generated.';
 
       setMessages((prev) => [
         ...prev,
         {
           id: (Date.now() + 1).toString(),
           sender: 'assistant',
-          text: responseText.trim(),
+          text: responseText || 'No response generated.',
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           targetSelectionText: selectionSnapshot,
         },
       ]);
     } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.error('Gemini API Error:', err);
       let errorMsg = err?.message || 'Error communicating with Gemini API.';
-      if (errorMsg.includes('API_KEY_INVALID') || errorMsg.includes('invalid API key')) {
-        errorMsg = 'Invalid API key. Please check your Gemini API key and try again.';
+      if (err instanceof MissingLocalApiKeyError) {
         setShowKeyInput(true);
-      } else if (errorMsg.includes('quota') || errorMsg.includes('resource_exhausted')) {
-        errorMsg = 'Quota limit reached on this API key. Please try again later or check billing.';
+      } else if (
+        errorMsg.includes('API_KEY_INVALID') ||
+        errorMsg.includes('API key not valid') ||
+        errorMsg.includes('invalid API key')
+      ) {
+        errorMsg = 'Invalid API key. Please check or delete your local Gemini API key and try again.';
+        setShowKeyInput(true);
+      } else if (errorMsg.includes('quota') || errorMsg.includes('RESOURCE_EXHAUSTED')) {
+        errorMsg = 'Quota limit reached on this API key. Please try again later or check your Google AI Studio quota.';
       }
 
       setMessages((prev) => [
@@ -325,11 +358,23 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
     }
   };
 
+  const pushAssistantNotice = (msg: string) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: Date.now().toString(),
+        sender: 'assistant',
+        text: msg,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      },
+    ]);
+  };
+
   // Quick Actions (Chat Tab)
   const handleSummarize = () => {
     const { text, isSelection } = getContextText();
     if (!text) {
-      alert('Please write or select some text in the document first.');
+      pushAssistantNotice('Please write or select some text in the document first.');
       return;
     }
     const instruction =
@@ -340,7 +385,7 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
   const handleImproveWriting = () => {
     const { text, isSelection } = getContextText();
     if (!text) {
-      alert('Please write or select some text in the document first.');
+      pushAssistantNotice('Please write or select some text in the document first.');
       return;
     }
     const instruction =
@@ -351,15 +396,7 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
   const handleFixGrammar = () => {
     const { text, isSelection } = getContextText();
     if (!text) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: Date.now().toString(),
-          sender: 'assistant',
-          text: 'Please write or select some text in the document first to check spelling and grammar.',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ]);
+      pushAssistantNotice('Please write or select some text in the document first to check spelling and grammar.');
       return;
     }
     const instruction =
@@ -375,7 +412,7 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
   const handleMakeShorter = () => {
     const { text, isSelection } = getContextText();
     if (!text) {
-      alert('Please write or select some text in the document first.');
+      pushAssistantNotice('Please write or select some text in the document first.');
       return;
     }
     const instruction =
@@ -397,7 +434,7 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
     const precedingText = editor.state.doc.textBetween(startPos, pos, '\n');
 
     if (!precedingText.trim()) {
-      alert('Please place your cursor after some text or write an opening sentence first.');
+      pushAssistantNotice('Please place your cursor after some text or write an opening sentence first.');
       return;
     }
 
@@ -409,7 +446,7 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
   const handleTranslate = (lang: string) => {
     const { text, isSelection } = getContextText();
     if (!text) {
-      alert('Please write or select some text in the document first.');
+      pushAssistantNotice('Please write or select some text in the document first.');
       return;
     }
     const instruction = `Translate the following text accurately and naturally into ${lang}, preserving nuance and document tone:`;
@@ -681,11 +718,11 @@ ${text ? `CURRENT DOCUMENT ${isSelection ? 'SELECTED TEXT' : 'CONTENT'}:\n"""\n$
           <span className="text-[11px] font-medium truncate">
             {apiKey ? (
               <>
-                Custom Key: <span className="font-mono opacity-70">••••{apiKey.slice(-4)}</span>
+                Local Key: <span className="font-mono opacity-75">••••{apiKey.slice(-4)}</span>
               </>
             ) : (
               <>
-                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Gemini 3.8 Flash</span> (Auto-Integrated)
+                <span className="text-amber-600 dark:text-amber-400 font-semibold">Local-First</span> (No Key Saved)
               </>
             )}
           </span>
@@ -700,21 +737,22 @@ ${text ? `CURRENT DOCUMENT ${isSelection ? 'SELECTED TEXT' : 'CONTENT'}:\n"""\n$
                 : 'text-[#6d28d9] dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40'
             }`}
           >
-            {apiKey ? (showKeyInput ? 'Hide' : 'Change') : (showKeyInput ? 'Close' : 'Custom Key')}
+            {apiKey ? (showKeyInput ? 'Hide' : 'Change') : (showKeyInput ? 'Close' : 'Add Key')}
           </button>
           {apiKey && (
             <button
               onClick={handleClearApiKey}
-              title="Remove Stored API Key (Use Built-in Key)"
-              className="text-slate-400 hover:text-red-600 p-0.5 rounded cursor-pointer"
+              title="Delete API key from this device"
+              className="flex items-center gap-0.5 text-[10px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
             >
               <Trash2 size={11} />
+              <span>Delete</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Expandable Custom API Key Input */}
+      {/* Expandable Local-Only API Key Input */}
       {showKeyInput && (
         <div
           className={`p-3 border-b space-y-2 text-xs animate-in slide-in-from-top-1 duration-150 ${
@@ -726,7 +764,7 @@ ${text ? `CURRENT DOCUMENT ${isSelection ? 'SELECTED TEXT' : 'CONTENT'}:\n"""\n$
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="font-semibold text-[11px]">Optional Gemini API Key:</span>
+            <span className="font-semibold text-[11px]">Your Local Gemini API Key:</span>
             <a
               href="https://aistudio.google.com/apikey"
               target="_blank"
@@ -735,14 +773,14 @@ ${text ? `CURRENT DOCUMENT ${isSelection ? 'SELECTED TEXT' : 'CONTENT'}:\n"""\n$
                 isSepia ? 'text-[#7c4a1e]' : 'text-[#6d28d9] dark:text-purple-400'
               }`}
             >
-              <span>Get free key</span>
+              <span>Get key</span>
               <ExternalLink size={9} />
             </a>
           </div>
           <div className="flex space-x-1.5">
             <input
               type="password"
-              placeholder="AIzaSy... (leave blank to use built-in key)"
+              placeholder="AIzaSy... (saved locally on this device only)"
               value={tempApiKey}
               onChange={(e) => setTempApiKey(e.target.value)}
               className={`flex-1 px-2.5 py-1.5 border rounded text-xs focus:outline-none focus:ring-1 ${
@@ -762,6 +800,20 @@ ${text ? `CURRENT DOCUMENT ${isSelection ? 'SELECTED TEXT' : 'CONTENT'}:\n"""\n$
             >
               Save
             </button>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px] opacity-80 leading-tight">
+            <span>
+              Stored only in your browser (no server/backend). Delete anytime on shared devices.
+            </span>
+            {apiKey && (
+              <button
+                type="button"
+                onClick={handleClearApiKey}
+                className="shrink-0 text-red-600 dark:text-red-400 hover:underline font-semibold cursor-pointer"
+              >
+                Delete Key
+              </button>
+            )}
           </div>
         </div>
       )}

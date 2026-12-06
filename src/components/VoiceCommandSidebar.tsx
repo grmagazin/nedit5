@@ -117,9 +117,14 @@ export const VoiceCommandSidebar: React.FC<VoiceCommandSidebarProps> = ({ editor
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
+  useEffect(() => {
+    if (!toastMessage) return;
+    const t = setTimeout(() => setToastMessage(null), 3000);
+    return () => clearTimeout(t);
+  }, [toastMessage]);
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
   };
 
   // Precise match finder: calculates exact ProseMirror document positions for target word
@@ -511,59 +516,68 @@ export const VoiceCommandSidebar: React.FC<VoiceCommandSidebarProps> = ({ editor
     }
   };
 
-  // Start 6-second Voice Command
-  const startVoiceCommand = () => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      showToast('Speech recognition not supported in this browser. You can type commands below.');
-      return;
-    }
-
-    if (isListening) {
+  // Start 6-second Voice Command (strictly lazy-loaded)
+  const startVoiceCommand = async () => {
+    if (isListening || recognitionRef.current) {
       stopVoiceListening();
       return;
     }
 
-    setIsExecuted(false);
-    setIsListening(true);
-    setCountdown(6);
-
     try {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.lang = 'en-US';
+      const { isSpeechRecognitionSupported, startSpeechSession } = await import(
+        '../utils/speechRecognition'
+      );
 
-      recognition.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript.trim();
-        // Smart voice command rules:
-        // First word = command, second word = target word. Only 2 words. Each other word ignored.
-        const words = transcript.split(/\s+/);
-        const parsedCmd = words[0] || '';
-        let parsedTgt = words[1] || '';
+      if (!isSpeechRecognitionSupported()) {
+        showToast('Speech recognition not supported in this browser. You can type commands below.');
+        return;
+      }
 
-        // Smart autocomplete target errors (e.g. paragrap -> paragraph, pargrgraph -> paragraph, etc.)
-        parsedTgt = normalizeTarget(parsedTgt);
+      setIsExecuted(false);
+      setIsListening(true);
+      setCountdown(6);
 
-        setCommand(parsedCmd.toLowerCase());
-        setTarget(parsedTgt);
+      const session = startSpeechSession({
+        lang: 'en-US',
+        continuous: false,
+        interimResults: false,
+        onResult: (transcript) => {
+          const cleanTranscript = transcript.trim();
+          const words = cleanTranscript.split(/\s+/);
+          const parsedCmd = words[0] || '';
+          let parsedTgt = words[1] || '';
 
-        // Auto execute immediately
-        executeCommand(parsedCmd, parsedTgt);
-      };
+          parsedTgt = normalizeTarget(parsedTgt);
 
-      recognition.onerror = () => {
-        stopVoiceListening();
-      };
+          setCommand(parsedCmd.toLowerCase());
+          setTarget(parsedTgt);
 
-      recognition.onend = () => {
+          executeCommand(parsedCmd, parsedTgt);
+        },
+        onError: () => {
+          stopVoiceListening();
+        },
+        onEnd: () => {
+          recognitionRef.current = null;
+          if (timerRef.current) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+          }
+          if (countdownIntervalRef.current) {
+            clearInterval(countdownIntervalRef.current);
+            countdownIntervalRef.current = null;
+          }
+          setIsListening(false);
+          setCountdown(6);
+        },
+      });
+
+      if (!session) {
         setIsListening(false);
-      };
+        return;
+      }
 
-      recognition.start();
-      recognitionRef.current = recognition;
+      recognitionRef.current = session;
 
       // 6-second timer countdown
       countdownIntervalRef.current = setInterval(() => {
@@ -580,20 +594,27 @@ export const VoiceCommandSidebar: React.FC<VoiceCommandSidebarProps> = ({ editor
         stopVoiceListening();
       }, 6000);
     } catch {
-      setIsListening(false);
+      stopVoiceListening();
       showToast('Could not access microphone');
     }
   };
 
   const stopVoiceListening = () => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (countdownIntervalRef.current) {
+      clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
       } catch {
         // ignore
       }
+      recognitionRef.current = null;
     }
     setIsListening(false);
     setCountdown(6);
@@ -601,14 +622,21 @@ export const VoiceCommandSidebar: React.FC<VoiceCommandSidebarProps> = ({ editor
 
   useEffect(() => {
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (countdownIntervalRef.current) {
+        clearInterval(countdownIntervalRef.current);
+        countdownIntervalRef.current = null;
+      }
       if (recognitionRef.current) {
         try {
-          recognitionRef.current.stop();
+          recognitionRef.current.abort();
         } catch {
           // ignore
         }
+        recognitionRef.current = null;
       }
     };
   }, []);

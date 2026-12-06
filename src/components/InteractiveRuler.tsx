@@ -81,10 +81,12 @@ export const InteractiveRuler: React.FC<InteractiveRulerProps> = ({
   const rulerRef = useRef<HTMLDivElement>(null);
   const [carouselFeedback, setCarouselFeedback] = useState<string | null>(null);
   const feedbackTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const indentTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     return () => {
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (indentTimerRef.current) clearTimeout(indentTimerRef.current);
     };
   }, []);
 
@@ -415,7 +417,8 @@ export const InteractiveRuler: React.FC<InteractiveRulerProps> = ({
       setTooltip(null);
 
       if (target === 'paragraph-left-indent' || target === 'paragraph-right-indent') {
-        setTimeout(() => {
+        if (indentTimerRef.current) clearTimeout(indentTimerRef.current);
+        indentTimerRef.current = setTimeout(() => {
           isDraggingIndentRef.current = false;
         }, 50);
 

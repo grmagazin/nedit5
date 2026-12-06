@@ -1,5 +1,15 @@
 import { Editor } from '@tiptap/react';
 import { DocumentSettings, DocumentStats } from '../types';
+import { escapeHtmlText, sanitizeImportedHtml, utf8ToBase64 } from './htmlSanitizer';
+import {
+  asyncDeleteCache,
+  asyncGetCache,
+  asyncPutCache,
+  asyncSaveDocumentContent,
+  asyncSaveDocumentSettings,
+  saveLocalContentSnapshot,
+} from './indexedDbStorage';
+import { isThemeManagedPageColor } from './themeUtils';
 
 export interface JsonBackupImage {
   id: string;
@@ -58,18 +68,24 @@ export const STORAGE_KEY_SETTINGS = 'wordpad_document_settings';
 /**
  * Converts a URL (remote HTTP, blob, or data URL) into a base64 Data URI string.
  */
-export async function urlToBase64(url: string): Promise<{ base64: string; mimeType: string; size: number }> {
-  // If already base64 data URI
+export async function urlToBase64(
+  url: string
+): Promise<{ base64: string; mimeType: string; size: number }> {
   if (url.startsWith('data:')) {
-    const mimeMatch = url.match(/^data:([^;]+);base64,/);
+    const mimeMatch = url.match(/^data:([^;]+);(?:[^,]*,)/);
     const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
     const base64Part = url.split(',')[1] || '';
-    const approxSize = Math.round((base64Part.length * 3) / 4);
+    const isBase64 = url.includes(';base64,');
+    const approxSize = isBase64 ? Math.round((base64Part.length * 3) / 4) : base64Part.length;
     return { base64: url, mimeType, size: approxSize };
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 7000);
   try {
-    const res = await fetch(url, { mode: 'cors' });
+    const res = await fetch(url, { mode: 'cors', signal: controller.signal });
+    clearTimeout(timeoutId);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
     const mimeType = blob.type || 'image/png';
     const size = blob.size;
@@ -84,15 +100,85 @@ export async function urlToBase64(url: string): Promise<{ base64: string; mimeTy
       reader.readAsDataURL(blob);
     });
   } catch (err) {
-    // If fetch failed due to CORS or offline, create a lightweight SVG placeholder base64
+    clearTimeout(timeoutId);
     console.warn(`Could not fetch image at ${url}, generating offline placeholder:`, err);
-    const fallbackSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240"><rect width="400" height="240" fill="#f1f5f9" rx="8"/><text x="50%" y="45%" text-anchor="middle" fill="#64748b" font-family="sans-serif" font-size="14" font-weight="bold">Archived Image Resource</text><text x="50%" y="60%" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="11">${url.substring(0, 45)}...</text></svg>`;
-    const fallbackBase64 = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(fallbackSvg)))}`;
+    const fallbackSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240"><rect width="400" height="240" fill="#f1f5f9" rx="8"/><text x="50%" y="45%" text-anchor="middle" fill="#64748b" font-family="sans-serif" font-size="14" font-weight="bold">Archived Image Resource</text><text x="50%" y="60%" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="11">${escapeHtmlText(url.substring(0, 45))}...</text></svg>`;
+    const fallbackBase64 = `data:image/svg+xml;base64,${utf8ToBase64(fallbackSvg)}`;
     return {
       base64: fallbackBase64,
       mimeType: 'image/svg+xml',
       size: fallbackBase64.length,
     };
+  }
+}
+
+/**
+ * Lightweight ProseMirror/TipTap JSON -> HTML preview serializer for raw TipTap JSON imports
+ */
+function tiptapNodeToPreviewHtml(node: any): string {
+  if (!node || typeof node !== 'object') return '';
+  if (node.type === 'text') {
+    let txt = escapeHtmlText(node.text || '');
+    if (Array.isArray(node.marks)) {
+      for (const mark of node.marks) {
+        if (mark.type === 'bold') txt = `<strong>${txt}</strong>`;
+        else if (mark.type === 'italic') txt = `<em>${txt}</em>`;
+        else if (mark.type === 'underline') txt = `<u>${txt}</u>`;
+        else if (mark.type === 'strike') txt = `<s>${txt}</s>`;
+        else if (mark.type === 'code') txt = `<code>${txt}</code>`;
+        else if (mark.type === 'subscript') txt = `<sub>${txt}</sub>`;
+        else if (mark.type === 'superscript') txt = `<sup>${txt}</sup>`;
+        else if (mark.type === 'link') {
+          txt = `<a href="${escapeHtmlText(mark.attrs?.href || '#')}">${txt}</a>`;
+        }
+      }
+    }
+    return txt;
+  }
+
+  const children = Array.isArray(node.content)
+    ? node.content.map(tiptapNodeToPreviewHtml).join('')
+    : '';
+
+  switch (node.type) {
+    case 'doc':
+      return children || '<p></p>';
+    case 'paragraph':
+      return `<p>${children || '<br/>'}</p>`;
+    case 'heading': {
+      const lvl = Math.min(6, Math.max(1, Number(node.attrs?.level) || 1));
+      return `<h${lvl}>${children}</h${lvl}>`;
+    }
+    case 'bulletList':
+      return `<ul>${children}</ul>`;
+    case 'orderedList':
+      return `<ol>${children}</ol>`;
+    case 'taskList':
+      return `<ul data-type="taskList">${children}</ul>`;
+    case 'listItem':
+      return `<li>${children}</li>`;
+    case 'taskItem':
+      return `<li data-type="taskItem" data-checked="${node.attrs?.checked ? 'true' : 'false'}">${children}</li>`;
+    case 'blockquote':
+      return `<blockquote>${children}</blockquote>`;
+    case 'codeBlock':
+      return `<pre><code>${children}</code></pre>`;
+    case 'horizontalRule':
+      return '<hr />';
+    case 'hardBreak':
+      return '<br/>';
+    case 'table':
+      return `<table><tbody>${children}</tbody></table>`;
+    case 'tableRow':
+      return `<tr>${children}</tr>`;
+    case 'tableHeader':
+      return `<th>${children}</th>`;
+    case 'tableCell':
+      return `<td>${children}</td>`;
+    case 'image':
+      return `<img src="${escapeHtmlText(node.attrs?.src || '')}" alt="${escapeHtmlText(node.attrs?.alt || 'image')}" />`;
+    default:
+      return children;
   }
 }
 
@@ -105,11 +191,10 @@ export async function createJsonBackupDocument(
   stats: DocumentStats
 ): Promise<JsonBackupDocument> {
   const title = settings.title || 'Untitled Document';
-  let htmlContent = editor ? editor.getHTML() : '<p></p>';
+  const htmlContent = editor ? editor.getHTML() : '<p></p>';
   const plainText = editor ? editor.getText() : '';
   const tiptapJson = editor ? editor.getJSON() : null;
 
-  // Extract all <img> tags and convert their src attributes into base64 Data URLs
   const parser = new DOMParser();
   const doc = parser.parseFromString(htmlContent, 'text/html');
   const imgElements = Array.from(doc.querySelectorAll('img'));
@@ -126,10 +211,11 @@ export async function createJsonBackupDocument(
       const { base64, mimeType, size } = await urlToBase64(originalSrc);
       const imgId = `img_${idx + 1}_${Math.random().toString(36).substring(2, 6)}`;
       const alt = img.getAttribute('alt') || `embedded_image_${idx + 1}`;
-      const width = img.naturalWidth || parseInt(img.getAttribute('width') || '0', 10) || undefined;
-      const height = img.naturalHeight || parseInt(img.getAttribute('height') || '0', 10) || undefined;
+      const width =
+        parseInt(img.getAttribute('width') || img.style.width || '0', 10) || undefined;
+      const height =
+        parseInt(img.getAttribute('height') || img.style.height || '0', 10) || undefined;
 
-      // Update the DOM element to point to the standalone base64
       img.setAttribute('src', base64);
       img.setAttribute('data-backup-id', imgId);
 
@@ -149,10 +235,9 @@ export async function createJsonBackupDocument(
     }
   }
 
-  // Serialized HTML with 100% self-contained base64 images
   const finalHtmlContent = doc.body.innerHTML;
 
-  const backupDoc: JsonBackupDocument = {
+  return {
     schema: 'https://office.tiptap.engine/schemas/v2/backup.json',
     version: '2.0.0',
     generator: 'Office Pro Word Engine - JSON Backup System',
@@ -182,8 +267,6 @@ export async function createJsonBackupDocument(
       exportedAtLocal: new Date().toLocaleString(),
     },
   };
-
-  return backupDoc;
 }
 
 /**
@@ -224,7 +307,7 @@ export function parseJsonBackupString(jsonStr: string): JsonBackupInspectionResu
   } catch (err: any) {
     return {
       rawJson: jsonStr,
-      fileSizeBytes: jsonStr.length,
+      fileSizeBytes: new Blob([jsonStr]).size,
       backupDoc: {} as any,
       formattedJson: jsonStr.substring(0, 500),
       validationErrors: ['Invalid JSON syntax: ' + err.message],
@@ -232,16 +315,22 @@ export function parseJsonBackupString(jsonStr: string): JsonBackupInspectionResu
     };
   }
 
-  // Graceful normalizations for different possible JSON versions
-  if (!parsed || typeof parsed !== 'object') {
+  let backupDoc: JsonBackupDocument = {} as any;
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     validationErrors.push('Root payload must be a JSON object.');
+    return {
+      rawJson: jsonStr,
+      fileSizeBytes: new Blob([jsonStr]).size,
+      backupDoc,
+      formattedJson: JSON.stringify(parsed, null, 2),
+      validationErrors,
+      isValid: false,
+    };
   }
 
-  // Handle standard v2 format or v1 legacy format
-  let backupDoc: JsonBackupDocument;
-
   if (parsed.document && parsed.document.htmlContent !== undefined) {
-    // Schema v2 format
+    const cleanHtml = sanitizeImportedHtml(String(parsed.document.htmlContent || '<p></p>'));
     backupDoc = {
       schema: parsed.schema || 'https://office.tiptap.engine/schemas/v2/backup.json',
       version: parsed.version || '2.0.0',
@@ -249,7 +338,7 @@ export function parseJsonBackupString(jsonStr: string): JsonBackupInspectionResu
       timestamp: parsed.timestamp || new Date().toISOString(),
       document: {
         title: parsed.document.title || 'Restored Document',
-        htmlContent: parsed.document.htmlContent || '<p></p>',
+        htmlContent: cleanHtml,
         plainText: parsed.document.plainText || '',
         tiptapJson: parsed.document.tiptapJson,
         settings: parsed.document.settings || ({} as DocumentSettings),
@@ -263,7 +352,7 @@ export function parseJsonBackupString(jsonStr: string): JsonBackupInspectionResu
       media: {
         totalImages: parsed.media?.images?.length || 0,
         totalSizeBytes: parsed.media?.totalSizeBytes || 0,
-        images: parsed.media?.images || [],
+        images: Array.isArray(parsed.media?.images) ? parsed.media.images : [],
       },
       environment: parsed.environment || {
         userAgent: 'Restored from JSON',
@@ -271,8 +360,44 @@ export function parseJsonBackupString(jsonStr: string): JsonBackupInspectionResu
         exportedAtLocal: new Date().toLocaleString(),
       },
     };
+  } else if (parsed.type === 'doc' && Array.isArray(parsed.content)) {
+    // Raw TipTap ProseMirror JSON document
+    const previewHtml = sanitizeImportedHtml(tiptapNodeToPreviewHtml(parsed));
+    const parser = new DOMParser();
+    const text = parser.parseFromString(previewHtml, 'text/html').body.textContent || '';
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+
+    backupDoc = {
+      schema: 'https://tiptap.dev/schemas/doc.json',
+      version: '1.0.0',
+      generator: 'TipTap Native ProseMirror JSON',
+      timestamp: new Date().toISOString(),
+      document: {
+        title: 'Imported TipTap Document',
+        htmlContent: previewHtml,
+        plainText: text,
+        tiptapJson: parsed,
+        settings: {} as DocumentSettings,
+        stats: {
+          words,
+          characters: text.length,
+          paragraphs: parsed.content.length,
+          readingTimeMinutes: Math.max(1, Math.ceil(words / 200)),
+        },
+      },
+      media: {
+        totalImages: 0,
+        totalSizeBytes: 0,
+        images: [],
+      },
+      environment: {
+        userAgent: 'Imported TipTap JSON',
+        platform: 'ProseMirror',
+        exportedAtLocal: new Date().toLocaleString(),
+      },
+    };
   } else if (parsed.content || parsed.html) {
-    // Legacy simple format: { content: '...', settings: {...}, title: '...' }
+    const cleanHtml = sanitizeImportedHtml(String(parsed.content || parsed.html || '<p></p>'));
     backupDoc = {
       schema: 'https://office.tiptap.engine/schemas/v2/backup.json',
       version: '2.0.0',
@@ -280,9 +405,9 @@ export function parseJsonBackupString(jsonStr: string): JsonBackupInspectionResu
       timestamp: new Date().toISOString(),
       document: {
         title: parsed.title || 'Imported Document',
-        htmlContent: parsed.content || parsed.html || '<p></p>',
+        htmlContent: cleanHtml,
         plainText: '',
-        settings: parsed.settings || {},
+        settings: parsed.settings || ({} as DocumentSettings),
         stats: { words: 0, characters: 0, paragraphs: 0, readingTimeMinutes: 0 },
       },
       media: {
@@ -298,15 +423,15 @@ export function parseJsonBackupString(jsonStr: string): JsonBackupInspectionResu
     };
   } else {
     validationErrors.push('Missing essential document content in JSON payload.');
-    backupDoc = {} as any;
   }
 
-  // Validate images in media if present
   if (backupDoc.media?.images) {
     for (let i = 0; i < backupDoc.media.images.length; i++) {
       const img = backupDoc.media.images[i];
       if (!img.base64Data || !img.base64Data.startsWith('data:')) {
-        validationErrors.push(`Image #${i + 1} (${img.name || 'unnamed'}) is missing valid base64 URI data.`);
+        validationErrors.push(
+          `Image #${i + 1} (${img.name || 'unnamed'}) is missing valid base64 URI data.`
+        );
       }
     }
   }
@@ -324,7 +449,7 @@ export function parseJsonBackupString(jsonStr: string): JsonBackupInspectionResu
 }
 
 /**
- * Restores a parsed JSON backup document into the active editor and application state.
+ * Restores a parsed JSON backup document into the active editor, IndexedDB, and localStorage.
  */
 export function restoreJsonBackup(
   backupDoc: JsonBackupDocument,
@@ -334,48 +459,100 @@ export function restoreJsonBackup(
 ): void {
   if (!editor || !backupDoc.document) return;
 
-  const { htmlContent, settings, title } = backupDoc.document;
+  const { htmlContent, tiptapJson, settings, title } = backupDoc.document;
+  const cleanHtml = sanitizeImportedHtml(htmlContent || '<p></p>');
 
-  // Restore content with embedded base64 images intact
-  editor.commands.setContent(htmlContent);
+  if (
+    tiptapJson &&
+    typeof tiptapJson === 'object' &&
+    tiptapJson.type === 'doc' &&
+    (!htmlContent || backupDoc.schema === 'https://tiptap.dev/schemas/doc.json')
+  ) {
+    editor.commands.setContent(tiptapJson);
+  } else {
+    editor.commands.setContent(cleanHtml);
+  }
 
-  // Restore settings and title
+  const srcSettings = settings || ({} as Partial<DocumentSettings>);
+  const isCustomRestoredPageColor =
+    Boolean(srcSettings.pageColor) && !isThemeManagedPageColor(srcSettings.pageColor);
+
+  // Restore document-level metadata and layout only; preserve the user's active UI theme (Light, Dark, Sepia) and panel state
   const updatedSettings: Partial<DocumentSettings> = {
-    ...(settings || {}),
-    title: title || settings?.title || 'Restored Document',
+    title: title || srcSettings.title || 'Restored Document',
     updatedDate: new Date().toLocaleString(),
+    ...(srcSettings.author ? { author: srcSettings.author } : {}),
+    ...(srcSettings.tags ? { tags: srcSettings.tags } : {}),
+    ...(srcSettings.category ? { category: srcSettings.category } : {}),
+    ...(srcSettings.version ? { version: srcSettings.version } : {}),
+    ...(srcSettings.createdDate ? { createdDate: srcSettings.createdDate } : {}),
+    ...(srcSettings.orientation ? { orientation: srcSettings.orientation } : {}),
+    ...(srcSettings.pageSize ? { pageSize: srcSettings.pageSize } : {}),
+    ...(srcSettings.margins ? { margins: srcSettings.margins } : {}),
+    ...(srcSettings.customMargins ? { customMargins: srcSettings.customMargins } : {}),
+    ...(srcSettings.columns ? { columns: srcSettings.columns } : {}),
+    ...(srcSettings.watermark !== undefined ? { watermark: srcSettings.watermark } : {}),
+    ...(srcSettings.customWatermark !== undefined ? { customWatermark: srcSettings.customWatermark } : {}),
+    ...(srcSettings.showHeader !== undefined ? { showHeader: srcSettings.showHeader } : {}),
+    ...(srcSettings.showFooter !== undefined ? { showFooter: srcSettings.showFooter } : {}),
+    ...(srcSettings.showHeaderFooter !== undefined ? { showHeaderFooter: srcSettings.showHeaderFooter } : {}),
+    ...(srcSettings.headerLeft !== undefined ? { headerLeft: srcSettings.headerLeft } : {}),
+    ...(srcSettings.headerRight !== undefined ? { headerRight: srcSettings.headerRight } : {}),
+    ...(srcSettings.headerShowPages !== undefined ? { headerShowPages: srcSettings.headerShowPages } : {}),
+    ...(srcSettings.headerPageStart !== undefined ? { headerPageStart: srcSettings.headerPageStart } : {}),
+    ...(srcSettings.headerPageTotal !== undefined ? { headerPageTotal: srcSettings.headerPageTotal } : {}),
+    ...(srcSettings.headerPageSeparator !== undefined ? { headerPageSeparator: srcSettings.headerPageSeparator } : {}),
+    ...(srcSettings.footerLeft !== undefined ? { footerLeft: srcSettings.footerLeft } : {}),
+    ...(srcSettings.footerRight !== undefined ? { footerRight: srcSettings.footerRight } : {}),
+    ...(srcSettings.footerShowPages !== undefined ? { footerShowPages: srcSettings.footerShowPages } : {}),
+    ...(srcSettings.footerPageStart !== undefined ? { footerPageStart: srcSettings.footerPageStart } : {}),
+    ...(srcSettings.footerPageTotal !== undefined ? { footerPageTotal: srcSettings.footerPageTotal } : {}),
+    ...(srcSettings.footerPageSeparator !== undefined ? { footerPageSeparator: srcSettings.footerPageSeparator } : {}),
+    ...(srcSettings.showShadow !== undefined ? { showShadow: srcSettings.showShadow } : {}),
+    ...(srcSettings.pageBorderStyle ? { pageBorderStyle: srcSettings.pageBorderStyle } : {}),
+    ...(isCustomRestoredPageColor ? { pageColor: srcSettings.pageColor } : {}),
   };
 
   onUpdateSettings(updatedSettings);
 
-  // Sync to browser localStorage immediately
+  // Sync asynchronously to IndexedDB (handles >5MB backups reliably) and mirror timestamped snapshot to localStorage
+  const effectiveHtml = editor.getHTML();
+  void asyncSaveDocumentContent(effectiveHtml);
+
   try {
-    localStorage.setItem(STORAGE_KEY_CONTENT, htmlContent);
-    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(updatedSettings));
+    saveLocalContentSnapshot(effectiveHtml);
+    const existingRaw = localStorage.getItem(STORAGE_KEY_SETTINGS);
+    const existingParsed = existingRaw ? JSON.parse(existingRaw) : null;
+    const mergedSettings =
+      existingParsed && typeof existingParsed === 'object' && !Array.isArray(existingParsed)
+        ? { ...existingParsed, ...updatedSettings }
+        : updatedSettings;
+    void asyncSaveDocumentSettings(mergedSettings);
+    localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(mergedSettings));
     saveJsonBackupToCache(backupDoc);
   } catch (err) {
-    console.warn('LocalStorage quota warning during JSON restore:', err);
+    console.warn('LocalStorage quota warning during JSON restore (saved in IndexedDB):', err);
   }
 
   onSaveToLocalStorage();
 }
 
-/**
- * LocalStorage caching for the latest JSON backup inspection or generated backup.
- */
+const IDB_JSON_BACKUP_FULL_KEY = 'wordpad_json_backup_full';
+
 export function saveJsonBackupToCache(backupDoc: JsonBackupDocument): void {
   try {
-    const compactCache = {
+    if (!backupDoc?.document) return;
+    const compactMeta = {
       timestamp: backupDoc.timestamp,
       title: backupDoc.document.title,
-      words: backupDoc.document.stats.words,
-      imagesCount: backupDoc.media.totalImages,
+      words: backupDoc.document.stats?.words || 0,
+      imagesCount: backupDoc.media?.totalImages || 0,
       sizeBytes: new Blob([JSON.stringify(backupDoc)]).size,
-      backupDoc,
     };
-    localStorage.setItem(STORAGE_KEY_JSON_BACKUP_CACHE, JSON.stringify(compactCache));
+    localStorage.setItem(STORAGE_KEY_JSON_BACKUP_CACHE, JSON.stringify(compactMeta));
+    void asyncPutCache(IDB_JSON_BACKUP_FULL_KEY, backupDoc);
   } catch (err) {
-    console.warn('Unable to cache JSON backup in localStorage:', err);
+    console.warn('Unable to cache JSON backup metadata:', err);
   }
 }
 
@@ -383,26 +560,42 @@ export function loadJsonBackupFromCache(): any | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_JSON_BACKUP_CACHE);
     if (!raw) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch (err) {
     console.warn('Failed to load JSON backup from localStorage:', err);
     return null;
   }
 }
 
+export async function asyncLoadJsonBackupFromCache(): Promise<any | null> {
+  const meta = loadJsonBackupFromCache();
+  const fullDoc = await asyncGetCache<JsonBackupDocument>(IDB_JSON_BACKUP_FULL_KEY);
+  if (fullDoc) {
+    return {
+      ...(meta || {
+        timestamp: fullDoc.timestamp,
+        title: fullDoc.document?.title,
+        words: fullDoc.document?.stats?.words || 0,
+        imagesCount: fullDoc.media?.totalImages || 0,
+        sizeBytes: new Blob([JSON.stringify(fullDoc)]).size,
+      }),
+      backupDoc: fullDoc,
+    };
+  }
+  return meta;
+}
+
 export function clearJsonBackupCache(): void {
   try {
     localStorage.removeItem(STORAGE_KEY_JSON_BACKUP_CACHE);
+    void asyncDeleteCache(IDB_JSON_BACKUP_FULL_KEY);
   } catch (err) {
     console.warn('Failed to clear JSON backup cache:', err);
   }
 }
 
-/**
- * Returns a high-fidelity sample backup document with base64 embedded vector media.
- */
 export function getSampleJsonBackup(): JsonBackupDocument {
-  // Embedded base64 SVG diagram of a modern cloud architecture
   const sampleSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="260" viewBox="0 0 600 260">
     <rect width="600" height="260" fill="#0f172a" rx="12"/>
     <rect x="30" y="30" width="160" height="90" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/>
@@ -423,21 +616,17 @@ export function getSampleJsonBackup(): JsonBackupDocument {
     <text x="50" y="202" fill="#94a3b8" font-family="sans-serif" font-size="11">Images are automatically encoded into base64 Data URIs to eliminate broken external links.</text>
   </svg>`;
 
-  const base64Diagram = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(sampleSvg)))}`;
+  const base64Diagram = `data:image/svg+xml;base64,${utf8ToBase64(sampleSvg)}`;
 
   const htmlContent = `
     <h1 style="color: #d97706; border-bottom: 2px solid #f59e0b; padding-bottom: 8px; margin-bottom: 4px;">Enterprise Architecture &amp; JSON Backup Specification</h1>
     <p style="color: #64748b; font-size: 13px; margin-top: 0;"><em>Office Pro Document Suite &bull; System Specification v2.0.0 &bull; Confidential</em></p>
-    
     <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
-    
     <h2 style="color: #b45309; margin-top: 20px;">1. Purpose &amp; Offline Portability</h2>
     <p>This document verifies the integrity of the <strong>JSON Backup (.json)</strong> serialization engine. All rich text nodes, styled tables, typography parameters, and visual illustrations are converted into self-contained base64 data structures.</p>
-    
     <p style="text-align: center; margin: 20px 0;">
       <img src="${base64Diagram}" alt="JSON Backup Pipeline Architecture" style="max-width: 100%; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />
     </p>
-    
     <h2 style="color: #b45309; margin-top: 20px;">2. Performance &amp; Benchmarks</h2>
     <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
       <thead>
@@ -469,12 +658,11 @@ export function getSampleJsonBackup(): JsonBackupDocument {
         </tr>
       </tbody>
     </table>
-    
     <h2 style="color: #b45309; margin-top: 20px;">3. Verification Checklist</h2>
     <ul data-type="taskList">
       <li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Client-side base64 encoding with MIME type detection</p></div></li>
       <li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Complete metadata, headers, footers, and margins preservation</p></div></li>
-      <li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Automatic sync with LocalStorage and one-click restoration</p></div></li>
+      <li data-type="taskItem" data-checked="true"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Automatic sync with IndexedDB + LocalStorage and one-click restoration</p></div></li>
     </ul>
   `;
 
@@ -486,7 +674,8 @@ export function getSampleJsonBackup(): JsonBackupDocument {
     document: {
       title: 'Enterprise Architecture & JSON Backup Specification',
       htmlContent,
-      plainText: 'Enterprise Architecture & JSON Backup Specification. System Specification v2.0.0. All rich text nodes and visual illustrations are converted into self-contained base64 data structures.',
+      plainText:
+        'Enterprise Architecture & JSON Backup Specification. System Specification v2.0.0. All rich text nodes and visual illustrations are converted into self-contained base64 data structures.',
       settings: {
         title: 'Enterprise Architecture & JSON Backup Specification',
         author: 'Chief Systems Architect',

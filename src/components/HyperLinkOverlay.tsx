@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Editor } from '@tiptap/react';
 import { ExternalLink, Edit3, ArrowRightLeft, Link2 } from 'lucide-react';
 import { DocumentSettings } from '../types';
+import { openExternalUrlSafe } from '../utils/externalLink';
 
 interface HyperLinkOverlayProps {
   editor: Editor | null;
@@ -246,7 +247,7 @@ export const HyperLinkOverlay: React.FC<HyperLinkOverlayProps> = ({
               } else {
                 const fullUrl = href.startsWith('http://') || href.startsWith('https://') ? href : `https://${href}`;
                 if (hoverState.target === '_blank') {
-                  window.open(fullUrl, '_blank', 'noopener,noreferrer');
+                  openExternalUrlSafe(fullUrl);
                 } else {
                   window.location.href = fullUrl;
                 }

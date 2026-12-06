@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings, DocumentStats, PageSize, PageOrientation, PageMargin } from '../types';
+import { resolvePageBgColor, resolveThemeMode, isDarkHexColor } from '../utils/themeUtils';
 import {
   Printer,
   Sliders,
@@ -73,8 +75,24 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
   const [smartBreakOptimization, setSmartBreakOptimization] = useState<boolean>(true);
   const [printBackgroundGraphics, setPrintBackgroundGraphics] = useState<boolean>(true);
   const [highContrastMode, setHighContrastMode] = useState<boolean>(false);
+  const [printPaperColor, setPrintPaperColor] = useState<boolean>(false);
   const [printHeadersFooters, setPrintHeadersFooters] = useState<boolean>(true);
   const [hideMarkupGuides, setHideMarkupGuides] = useState<boolean>(true);
+
+  const effectiveThemeMode = resolveThemeMode(settings);
+  const activePaperSurfaceColor = resolvePageBgColor(settings);
+  const isDarkPaperSurface =
+    effectiveThemeMode === 'fullDark' || isDarkHexColor(activePaperSurfaceColor);
+  const applyPrintPaperTint = printPaperColor && !highContrastMode;
+  const printPaperInk = highContrastMode
+    ? '#000000'
+    : applyPrintPaperTint
+    ? isDarkPaperSurface
+      ? '#f3f4f6'
+      : activePaperSurfaceColor.trim().toLowerCase() === '#fbf8ee'
+      ? '#2c231c'
+      : '#0f172a'
+    : '#0f172a';
 
   // Smart Table Print Formatting Options (Requested by user)
   const [tablePrintWidth, setTablePrintWidth] = useState<'100%' | '90%' | 'auto'>('100%');
@@ -86,6 +104,32 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
   const [docWatermark, setDocWatermark] = useState<string>(
     settings.customWatermark || (settings.watermark === 'Your Mark' ? '' : (settings.watermark || ''))
   );
+  const [katexLib, setKatexLib] = useState<any>(null);
+  const [katexInlineCss, setKatexInlineCss] = useState<string>('');
+
+  // Lazy-load KaTeX + local CSS only when the current document actually contains math nodes
+  useEffect(() => {
+    if (!editor || katexLib) return;
+    const html = editor.getHTML();
+    if (/tiptap-math-(?:inline|block)|data-type=["']math-(?:inline|block)["']/.test(html)) {
+      let cancelled = false;
+      Promise.all([
+        import('katex'),
+        import('katex/dist/katex.min.css'),
+        import('katex/dist/katex.min.css?inline'),
+      ])
+        .then(([mod, , cssMod]) => {
+          if (!cancelled) {
+            setKatexLib(() => (mod as any).default || mod);
+            setKatexInlineCss(typeof (cssMod as any)?.default === 'string' ? (cssMod as any).default : '');
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [editor, katexLib]);
 
   // Header & Footer Master Toggles
   const [showHeader, setShowHeader] = useState<boolean>(
@@ -139,10 +183,24 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const previewContainerRef = useRef<HTMLDivElement>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveSetupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const printCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const printLoadFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (saveSetupTimerRef.current) clearTimeout(saveSetupTimerRef.current);
+      if (printCleanupTimerRef.current) clearTimeout(printCleanupTimerRef.current);
+      if (printLoadFallbackTimerRef.current) clearTimeout(printLoadFallbackTimerRef.current);
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3500);
   };
 
   // Sync settings when props change
@@ -463,13 +521,22 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
     return calculateDocumentPages(editor, paperSize, orientation, 0);
   }, [editor, paperSize, orientation, cacheVersion]);
 
+  const customMarginPx = settings.customMargins
+    ? {
+        top: Math.max(0, Math.round((settings.customMargins.top ?? 1) * 96)),
+        right: Math.max(0, Math.round((settings.customMargins.right ?? 1) * 96)),
+        bottom: Math.max(0, Math.round((settings.customMargins.bottom ?? 1) * 96)),
+        left: Math.max(0, Math.round((settings.customMargins.left ?? 1) * 96)),
+      }
+    : { top: 76, right: 76, bottom: 76, left: 76 };
+
   // Margin padding in pixels (96 DPI standard: 1 inch = 96px, 0.5 inch = 48px)
   const marginLookup: Record<PageMargin, { top: number; right: number; bottom: number; left: number }> = {
     normal: { top: 96, right: 96, bottom: 96, left: 96 }, // 25.4mm = 1 inch
     narrow: { top: 48, right: 48, bottom: 48, left: 48 }, // 12.7mm = 0.5 inch
     moderate: { top: 96, right: 72, bottom: 96, left: 72 }, // 1in top/bottom, 0.75in left/right
     wide: { top: 96, right: 192, bottom: 96, left: 192 }, // 1in top/bottom, 2in left/right
-    custom: { top: 76, right: 76, bottom: 76, left: 76 }, // 20mm
+    custom: customMarginPx,
   };
   const activeMarginPadding = marginLookup[margins] || marginLookup.normal;
 
@@ -488,15 +555,37 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
   const pageSlicingResult = useMemo(() => {
     if (!editor) return { chunks: ['<p class="text-neutral-400 italic">No document content</p>'], heights: [0] };
     
-    // Read freshest document HTML from localStorage or active editor
+    // Always prefer live editor content; fallback to localStorage only if editor HTML is empty
     let fullHtml = editor.getHTML();
-    const locallySaved = localStorage.getItem('wordpad_document_content');
-    if (locallySaved && locallySaved.trim()) {
-      fullHtml = locallySaved;
+    if (!fullHtml || !fullHtml.trim()) {
+      const locallySaved = localStorage.getItem('wordpad_document_content');
+      if (locallySaved && locallySaved.trim()) {
+        fullHtml = locallySaved;
+      }
     }
 
     const parser = new DOMParser();
     const doc = parser.parseFromString(fullHtml, 'text/html');
+
+    // Hydrate KaTeX equations cleanly for Print Preview & Print Spooler
+    if (katexLib) {
+      doc.querySelectorAll('span[data-type="math-inline"], span.tiptap-math-inline').forEach((el) => {
+        const latex = el.getAttribute('data-latex') || el.textContent || '';
+        if (latex) {
+          try {
+            el.innerHTML = katexLib.renderToString(latex, { throwOnError: false, displayMode: false });
+          } catch {}
+        }
+      });
+      doc.querySelectorAll('div[data-type="math-block"], div.tiptap-math-block').forEach((el) => {
+        const latex = el.getAttribute('data-latex') || el.textContent || '';
+        if (latex) {
+          try {
+            el.innerHTML = katexLib.renderToString(latex, { throwOnError: false, displayMode: true });
+          } catch {}
+        }
+      });
+    }
 
     // 1. Sync live image attributes and inline styles from editor view DOM if available
     if (editor?.view?.dom) {
@@ -714,6 +803,7 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
     printHeadersFooters,
     doNotAddHeaderFooterToPrintArea,
     cacheVersion,
+    katexLib,
   ]);
 
   const pageChunks = pageSlicingResult.chunks;
@@ -929,7 +1019,8 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
     setCacheVersion((v) => v + 1);
     setJustSavedSetup(true);
     showToast('Document Info & Page Setup saved locally!');
-    setTimeout(() => setJustSavedSetup(false), 2500);
+    if (saveSetupTimerRef.current) clearTimeout(saveSetupTimerRef.current);
+    saveSetupTimerRef.current = setTimeout(() => setJustSavedSetup(false), 2500);
   };
 
   // Check if middle field has val 1 (if get val 1 print pagination)
@@ -1009,6 +1100,18 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
     return pageChunks.map((chunk, idx) => ({ chunk, pageNum: idx + 1 }));
   }, [pageRangeMode, customRange, currentPage, pageChunks]);
 
+  // Collated copy expansion for both Browser Print and isolated Preview Print
+  const expandedPagesToPrint = useMemo(() => {
+    const safeCopies = Math.max(1, Math.min(99, copies));
+    const out: { chunk: string; pageNum: number; copyNum: number }[] = [];
+    for (let c = 1; c <= safeCopies; c++) {
+      for (const p of pagesToPrint) {
+        out.push({ ...p, copyNum: c });
+      }
+    }
+    return out;
+  }, [pagesToPrint, copies]);
+
   // Execute smart print
   const handleTriggerPrint = () => {
     setIsSpooling(true);
@@ -1029,12 +1132,23 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
         pageSize: paperSize,
         orientation,
         margins,
+        customMargins: settings.customMargins,
         printBackgrounds: printBackgroundGraphics,
         highContrast: highContrastMode,
-        documentTitle: settings.title || 'Document',
+        printPaperColor,
+        paperColor: activePaperSurfaceColor,
+        isDarkPaper: isDarkPaperSurface,
+        useDedicatedSheets: true,
+        documentTitle: docTitle || settings.title || 'Document',
         tablePrintWidth,
         tableBetterViewGrids,
         printHeadersFooters,
+        headerLeft: smartHeaderLeft,
+        headerRight: smartHeaderRight,
+        headerCenter: smartHeaderPageText,
+        footerLeft: smartFooterLeft,
+        footerRight: smartFooterRight,
+        footerCenter: smartFooterPageText,
       },
       () => {
         // Keep PrintBackstageSection mounted so dedicated print sheets remain in DOM!
@@ -1059,7 +1173,26 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
     setIsSpooling(true);
     showToast('Spooling exact preview pages to isolated print engine...');
 
-    const sheetsHtml = pagesToPrint
+    const sheetBg = applyPrintPaperTint ? activePaperSurfaceColor : '#ffffff';
+    const sheetInk = printPaperInk;
+    const adjustMode = (printBackgroundGraphics || applyPrintPaperTint) && !highContrastMode ? 'exact' : 'initial';
+    const hfMutedColor = highContrastMode
+      ? '#000000'
+      : applyPrintPaperTint && isDarkPaperSurface
+      ? '#9ca3af'
+      : '#64748b';
+    const hfStrongColor = highContrastMode
+      ? '#000000'
+      : applyPrintPaperTint && isDarkPaperSurface
+      ? '#f3f4f6'
+      : '#0f172a';
+    const hfBorderColor = highContrastMode
+      ? '#000000'
+      : applyPrintPaperTint && isDarkPaperSurface
+      ? '#4b5563'
+      : '#cbd5e1';
+
+    const sheetsHtml = expandedPagesToPrint
       .map(({ chunk, pageNum }) => {
         const hPageText = isHeaderActive && headerHasPagination
           ? formatSmartPageText({
@@ -1093,7 +1226,7 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
               <span style="max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500;">
                 ${escapeHtml(smartHeaderLeft)}
               </span>
-              <span style="font-weight: 700; color: #334155;">
+              <span style="font-weight: 700; color: ${hfStrongColor};">
                 ${escapeHtml(hPageText)}
               </span>
               <span style="max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-weight: 500;">
@@ -1112,7 +1245,7 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
               <span style="max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500;">
                 ${escapeHtml(smartFooterLeft)}
               </span>
-              <span style="font-weight: 700; color: #0f172a;">
+              <span style="font-weight: 700; color: ${hfStrongColor};">
                 ${escapeHtml(fPageText)}
               </span>
               <span style="max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-weight: 500;">
@@ -1126,7 +1259,7 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
           : '';
 
         return `
-          <div class="page-sheet">
+          <div class="page-sheet" style="background: ${sheetBg}; color: ${sheetInk};">
             ${watermarkHtml}
             ${headerHtml}
             <div class="page-body ProseMirror print-preview-body ${tableBetterViewGrids ? 'preview-better-grids' : ''}" style="position: relative; z-index: 1;">
@@ -1139,13 +1272,67 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
       .join('\n');
 
     const targetWidth = tablePrintWidth === '90%' ? '90%' : '100%';
+    const noBgGraphicsCss =
+      !printBackgroundGraphics && !highContrastMode
+        ? `
+    th, blockquote, pre {
+      background: transparent !important;
+      background-color: transparent !important;
+      color: ${sheetInk} !important;
+    }
+    `
+        : '';
+    const darkPaperCss =
+      applyPrintPaperTint && isDarkPaperSurface
+        ? `
+    .page-sheet, .page-body, .page-body p, .page-body li,
+    h1, h2, h3, h4, h5, h6,
+    .tiptap-math-inline, .tiptap-math-block, .tiptap-math-inline .katex, .tiptap-math-block .katex {
+      color: #f3f4f6 !important;
+    }
+    table {
+      border-color: #4b5563 !important;
+    }
+    th {
+      background-color: ${printBackgroundGraphics ? '#374151' : 'transparent'} !important;
+      color: #f9fafb !important;
+      border-color: #4b5563 !important;
+    }
+    td {
+      border-color: #4b5563 !important;
+      color: #f3f4f6 !important;
+    }
+    blockquote {
+      background: ${printBackgroundGraphics ? '#1f2937' : 'transparent'} !important;
+      border-left-color: #9ca3af !important;
+      color: #e5e7eb !important;
+    }
+    `
+        : '';
+    const highContrastCss = highContrastMode
+      ? `
+    html, body, .page-sheet, .page-body, .page-body *,
+    h1, h2, h3, h4, h5, h6, p, span, div, li, blockquote, code, pre {
+      color: #000000 !important;
+      background: #ffffff !important;
+      border-color: #000000 !important;
+    }
+    th {
+      background: #f3f4f6 !important;
+      color: #000000 !important;
+    }
+    img, svg {
+      filter: grayscale(100%) contrast(1.25) !important;
+    }
+    `
+      : '';
 
     const fullDocHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <title>${escapeHtml(docTitle || 'Print Preview')}</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css" />
+  ${katexInlineCss ? `<style>${katexInlineCss}</style>` : ''}
   <style>
     @page {
       size: ${paperSize.toUpperCase()} ${orientation};
@@ -1153,14 +1340,14 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
     }
     * {
       box-sizing: border-box;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
+      -webkit-print-color-adjust: ${adjustMode} !important;
+      print-color-adjust: ${adjustMode} !important;
     }
     html, body {
       margin: 0 !important;
       padding: 0 !important;
-      background: #ffffff !important;
-      color: #0f172a !important;
+      background: ${sheetBg} !important;
+      color: ${sheetInk} !important;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       font-size: 13px;
       line-height: 1.6;
@@ -1176,7 +1363,7 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
       box-shadow: none !important;
       padding: 0 !important;
       margin: 0 0.15em !important;
-      color: #000000 !important;
+      color: ${sheetInk} !important;
     }
     .tiptap-math-block,
     div[data-type="math-block"] {
@@ -1187,13 +1374,13 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
       box-shadow: none !important;
       padding: 0.35em 0 !important;
       margin: 0.5em 0 !important;
-      color: #000000 !important;
+      color: ${sheetInk} !important;
       page-break-inside: avoid !important;
       break-inside: avoid !important;
     }
     .tiptap-math-inline .katex,
     .tiptap-math-block .katex {
-      color: #000000 !important;
+      color: ${sheetInk} !important;
     }
     .page-sheet {
       width: 100vw;
@@ -1211,7 +1398,8 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
       padding-right: ${activeMarginPadding.right}px;
       padding-bottom: ${activeMarginPadding.bottom}px;
       padding-left: ${activeMarginPadding.left}px;
-      background: #ffffff;
+      background: ${sheetBg} !important;
+      color: ${sheetInk} !important;
       box-sizing: border-box;
       overflow: hidden;
     }
@@ -1245,20 +1433,20 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 1px solid #cbd5e1;
+      border-bottom: 1px solid ${hfBorderColor};
       padding-bottom: 6px;
       margin-bottom: 16px;
       font-size: 11px;
-      color: #64748b;
+      color: ${hfMutedColor};
       flex-shrink: 0;
     }
     .header-in-margin {
-      border-bottom: 1px solid #cbd5e1 !important;
+      border-bottom: 1px solid ${hfBorderColor} !important;
       margin-bottom: 0 !important;
       z-index: 20;
     }
     .footer-in-margin {
-      border-top: 1px solid #cbd5e1 !important;
+      border-top: 1px solid ${hfBorderColor} !important;
       margin-top: 0 !important;
       z-index: 20;
     }
@@ -1272,11 +1460,11 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-top: 1px solid #cbd5e1;
+      border-top: 1px solid ${hfBorderColor};
       padding-top: 8px;
       margin-top: 16px;
       font-size: 11px;
-      color: #64748b;
+      color: ${hfMutedColor};
       flex-shrink: 0;
     }
     .tableWrapper {
@@ -1312,7 +1500,7 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
       color: #0f172a !important;
     }
     h1, h2, h3, h4, h5, h6 {
-      color: #0f172a;
+      color: ${sheetInk};
       page-break-after: avoid;
       break-after: avoid;
     }
@@ -1401,6 +1589,9 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
     .has-text-align-justify {
       text-align: justify !important;
     }
+    ${noBgGraphicsCss}
+    ${darkPaperCss}
+    ${highContrastCss}
   </style>
 </head>
 <body>
@@ -1408,7 +1599,7 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
 </body>
 </html>`;
 
-    // Create hidden iframe for isolated clean printing
+    // Create hidden iframe with srcdoc (avoids doc.write) for isolated clean printing
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
     iframe.style.right = '0';
@@ -1417,20 +1608,15 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
     iframe.style.height = '0px';
     iframe.style.border = 'none';
     iframe.style.visibility = 'hidden';
-    document.body.appendChild(iframe);
 
-    const doc = iframe.contentWindow?.document || iframe.contentDocument;
-    if (!doc) {
-      document.body.removeChild(iframe);
-      setIsSpooling(false);
-      return;
-    }
-
-    doc.open();
-    doc.write(fullDocHtml);
-    doc.close();
-
-    setTimeout(() => {
+    let triggered = false;
+    const triggerIframePrint = () => {
+      if (triggered) return;
+      triggered = true;
+      if (printLoadFallbackTimerRef.current) {
+        clearTimeout(printLoadFallbackTimerRef.current);
+        printLoadFallbackTimerRef.current = null;
+      }
       try {
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
@@ -1439,13 +1625,23 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
       } finally {
         setIsSpooling(false);
         showToast('Print Preview pages sent to printer');
-        setTimeout(() => {
+        if (printCleanupTimerRef.current) clearTimeout(printCleanupTimerRef.current);
+        printCleanupTimerRef.current = setTimeout(() => {
           if (document.body.contains(iframe)) {
             document.body.removeChild(iframe);
           }
         }, 1500);
       }
-    }, 400);
+    };
+
+    iframe.onload = () => {
+      if (printLoadFallbackTimerRef.current) clearTimeout(printLoadFallbackTimerRef.current);
+      printLoadFallbackTimerRef.current = setTimeout(triggerIframePrint, 200);
+    };
+    if (printLoadFallbackTimerRef.current) clearTimeout(printLoadFallbackTimerRef.current);
+    printLoadFallbackTimerRef.current = setTimeout(triggerIframePrint, 2500);
+    iframe.srcdoc = fullDocHtml;
+    document.body.appendChild(iframe);
   };
 
   return (
@@ -2071,7 +2267,13 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-neutral-700 block">Margins</label>
               <div className="grid grid-cols-2 gap-1.5 text-xs">
-                {(['normal', 'narrow', 'moderate', 'wide'] as PageMargin[]).map((m) => (
+                {([
+                  'normal',
+                  'narrow',
+                  'moderate',
+                  'wide',
+                  ...(margins === 'custom' || settings.customMargins ? (['custom'] as PageMargin[]) : []),
+                ] as PageMargin[]).map((m) => (
                   <button
                     key={m}
                     onClick={() => {
@@ -2504,6 +2706,35 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
                   </span>
                 </div>
               </label>
+
+              <label className="flex items-start space-x-2 cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={printPaperColor}
+                  onChange={(e) => setPrintPaperColor(e.target.checked)}
+                  className="rounded text-[#185abd] focus:ring-[#185abd] cursor-pointer mt-0.5"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-neutral-800">Print Paper Color / Theme Tint</span>
+                    <span
+                      className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border border-neutral-200 bg-neutral-50 text-neutral-600 shrink-0"
+                      title={`Active paper surface: ${activePaperSurfaceColor}`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-xs border border-neutral-300 inline-block"
+                        style={{ backgroundColor: activePaperSurfaceColor }}
+                      />
+                      <span>{activePaperSurfaceColor.toUpperCase()}</span>
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-neutral-500 block">
+                    {highContrastMode
+                      ? 'Overridden to crisp white paper while High-Contrast B&W Mode is active'
+                      : 'Exports active Sepia, Dark, or Custom paper color (off = crisp white paper)'}
+                  </span>
+                </div>
+              </label>
             </div>
           </div>
         </div>
@@ -2653,9 +2884,20 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
                   transform: `scale(${previewZoom})`,
                   transformOrigin: 'top left',
                   boxSizing: 'border-box',
-                  backgroundColor: paperRealismFinish === 'warm' ? '#fafaf9' : '#ffffff',
+                  backgroundColor: applyPrintPaperTint
+                    ? activePaperSurfaceColor
+                    : paperRealismFinish === 'warm'
+                    ? '#fafaf9'
+                    : '#ffffff',
+                  color: printPaperInk,
                 }}
-                className="border border-neutral-300 rounded-xs text-neutral-800 flex flex-col justify-between absolute top-0 left-0 overflow-hidden ring-1 ring-black/5"
+                className={`border border-neutral-300 rounded-xs flex flex-col justify-between absolute top-0 left-0 overflow-hidden ring-1 ring-black/5 ${
+                  applyPrintPaperTint && isDarkPaperSurface
+                    ? 'text-[#f3f4f6]'
+                    : applyPrintPaperTint && activePaperSurfaceColor.trim().toLowerCase() === '#fbf8ee'
+                    ? 'text-[#2c231c]'
+                    : 'text-neutral-800'
+                }`}
               >
                 {/* Hardware Printable Margin Boundary Guide (Optical Realism) */}
                 {showPrintableBoundaryGuide && (
@@ -2677,19 +2919,21 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
                 {printHeadersFooters && isHeaderActive && (
                   doNotAddHeaderFooterToPrintArea ? (
                     <div
-                      className="absolute left-0 right-0 flex items-center justify-between text-xs text-neutral-500 font-sans select-none z-20 pointer-events-none"
+                      className={`absolute left-0 right-0 flex items-center justify-between text-xs font-sans select-none z-20 pointer-events-none ${
+                        applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-300' : 'text-neutral-500'
+                      }`}
                       style={{
                         top: `${Math.max(6, Math.round(activeMarginPadding.top * 0.22))}px`,
                         paddingLeft: `${activeMarginPadding.left}px`,
                         paddingRight: `${activeMarginPadding.right}px`,
-                        borderBottom: '1px solid #cbd5e1',
+                        borderBottom: `1px solid ${applyPrintPaperTint && isDarkPaperSurface ? '#4b5563' : '#cbd5e1'}`,
                         paddingBottom: '3px',
                       }}
                     >
                       <span className="truncate max-w-[33%] text-left font-medium">
                         {smartHeaderLeft}
                       </span>
-                      <span className="text-center font-semibold text-neutral-700">
+                      <span className={`text-center font-semibold ${applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-100' : 'text-neutral-700'}`}>
                         {smartHeaderPageText}
                       </span>
                       <span className="truncate max-w-[33%] text-right font-medium">
@@ -2697,11 +2941,17 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
                       </span>
                     </div>
                   ) : (
-                    <div className="border-b border-neutral-300 pb-2 mb-3 flex items-center justify-between text-xs text-neutral-500 font-sans select-none shrink-0 relative z-10">
+                    <div
+                      className={`border-b pb-2 mb-3 flex items-center justify-between text-xs font-sans select-none shrink-0 relative z-10 ${
+                        applyPrintPaperTint && isDarkPaperSurface
+                          ? 'border-neutral-600 text-neutral-300'
+                          : 'border-neutral-300 text-neutral-500'
+                      }`}
+                    >
                       <span className="truncate max-w-[33%] text-left font-medium">
                         {smartHeaderLeft}
                       </span>
-                      <span className="text-center font-semibold text-neutral-700">
+                      <span className={`text-center font-semibold ${applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-100' : 'text-neutral-700'}`}>
                         {smartHeaderPageText}
                       </span>
                       <span className="truncate max-w-[33%] text-right font-medium">
@@ -2736,7 +2986,11 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
                         __html: activePageHtml,
                       }}
                       className={`ProseMirror pointer-events-none prose prose-base max-w-none ${
-                        highContrastMode ? 'text-black font-medium' : ''
+                        highContrastMode
+                          ? 'text-black font-medium'
+                          : applyPrintPaperTint && isDarkPaperSurface
+                          ? 'prose-invert text-[#f3f4f6]'
+                          : ''
                       }`}
                     />
                   ) : (
@@ -2748,19 +3002,21 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
                 {printHeadersFooters && isFooterActive && (
                   doNotAddHeaderFooterToPrintArea ? (
                     <div
-                      className="absolute left-0 right-0 flex items-center justify-between text-xs text-neutral-500 font-sans select-none z-20 pointer-events-none"
+                      className={`absolute left-0 right-0 flex items-center justify-between text-xs font-sans select-none z-20 pointer-events-none ${
+                        applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-300' : 'text-neutral-500'
+                      }`}
                       style={{
                         bottom: `${Math.max(6, Math.round(activeMarginPadding.bottom * 0.22))}px`,
                         paddingLeft: `${activeMarginPadding.left}px`,
                         paddingRight: `${activeMarginPadding.right}px`,
-                        borderTop: '1px solid #cbd5e1',
+                        borderTop: `1px solid ${applyPrintPaperTint && isDarkPaperSurface ? '#4b5563' : '#cbd5e1'}`,
                         paddingTop: '3px',
                       }}
                     >
                       <span className="truncate max-w-[33%] text-left font-medium">
                         {smartFooterLeft}
                       </span>
-                      <span className="text-center font-bold text-neutral-800">
+                      <span className={`text-center font-bold ${applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-100' : 'text-neutral-800'}`}>
                         {smartFooterPageText}
                       </span>
                       <span className="truncate max-w-[33%] text-right font-medium">
@@ -2768,11 +3024,17 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
                       </span>
                     </div>
                   ) : (
-                    <div className="border-t border-neutral-300 pt-2.5 mt-4 flex items-center justify-between text-xs text-neutral-500 font-sans select-none shrink-0 relative z-10">
+                    <div
+                      className={`border-t pt-2.5 mt-4 flex items-center justify-between text-xs font-sans select-none shrink-0 relative z-10 ${
+                        applyPrintPaperTint && isDarkPaperSurface
+                          ? 'border-neutral-600 text-neutral-300'
+                          : 'border-neutral-300 text-neutral-500'
+                      }`}
+                    >
                       <span className="truncate max-w-[33%] text-left font-medium">
                         {smartFooterLeft}
                       </span>
-                      <span className="text-center font-bold text-neutral-800">
+                      <span className={`text-center font-bold ${applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-100' : 'text-neutral-800'}`}>
                         {smartFooterPageText}
                       </span>
                       <span className="truncate max-w-[33%] text-right font-medium">
@@ -2787,157 +3049,164 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
         </div>
       </div>
 
-      {/* Dedicated Multi-Page Print Sheets (Active during browser print spooler) */}
-      <div id="dedicated-print-container" className="print-only">
-        {pagesToPrint.map(({ chunk, pageNum }) => {
-          const hPageText = (isHeaderActive && headerHasPagination)
-            ? formatSmartPageText({
-                showPages: true,
-                pageState: headerPageNumState,
-                maxState: headerPageMaxState,
-                separator: headerPageSepState,
-                currentPage: pageNum,
-                totalPages: pageChunks.length,
-              })
-            : '';
+      {/* Dedicated Multi-Page Print Sheets (Portaled to document.body so Browser Print shows sheets while Backstage is hidden) */}
+      {typeof document !== 'undefined'
+        ? createPortal(
+            <div id="dedicated-print-container" className="print-only">
+              {expandedPagesToPrint.map(({ chunk, pageNum, copyNum }) => {
+                const hPageText = (isHeaderActive && headerHasPagination)
+                  ? formatSmartPageText({
+                      showPages: true,
+                      pageState: headerPageNumState,
+                      maxState: headerPageMaxState,
+                      separator: headerPageSepState,
+                      currentPage: pageNum,
+                      totalPages: pageChunks.length,
+                    })
+                  : '';
 
-          const fPageText = (isFooterActive && footerHasPagination)
-            ? formatSmartPageText({
-                showPages: true,
-                pageState: footerPageNumState,
-                maxState: footerPageMaxState,
-                separator: footerPageSepState,
-                currentPage: pageNum,
-                totalPages: pageChunks.length,
-              })
-            : '';
+                const fPageText = (isFooterActive && footerHasPagination)
+                  ? formatSmartPageText({
+                      showPages: true,
+                      pageState: footerPageNumState,
+                      maxState: footerPageMaxState,
+                      separator: footerPageSepState,
+                      currentPage: pageNum,
+                      totalPages: pageChunks.length,
+                    })
+                  : '';
 
-          return (
-            <div
-              key={pageNum}
-              className="print-page-sheet"
-              style={{
-                paddingTop: `${activeMarginPadding.top}px`,
-                paddingRight: `${activeMarginPadding.right}px`,
-                paddingBottom: `${activeMarginPadding.bottom}px`,
-                paddingLeft: `${activeMarginPadding.left}px`,
-                position: 'relative',
-              }}
-            >
-              {/* Ghost Watermark in Dedicated Print Sheet */}
-              {docWatermark.trim() && (
-                <div className="watermark-overlay">
-                  <span className="watermark-text">{docWatermark.trim()}</span>
-                </div>
-              )}
-
-              {/* Running Header on Every Page */}
-              {printHeadersFooters && isHeaderActive && (
-                doNotAddHeaderFooterToPrintArea ? (
+                return (
                   <div
-                    className="print-page-header-in-margin"
+                    key={`${copyNum}-${pageNum}`}
+                    className="print-page-sheet"
                     style={{
-                      position: 'absolute',
-                      top: `${Math.max(6, Math.round(activeMarginPadding.top * 0.22))}px`,
-                      left: `${activeMarginPadding.left}px`,
-                      right: `${activeMarginPadding.right}px`,
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      borderBottom: '1px solid #cbd5e1',
-                      paddingBottom: '3px',
-                      fontSize: '11px',
-                      color: '#64748b',
-                      zIndex: 20,
+                      paddingTop: `${activeMarginPadding.top}px`,
+                      paddingRight: `${activeMarginPadding.right}px`,
+                      paddingBottom: `${activeMarginPadding.bottom}px`,
+                      paddingLeft: `${activeMarginPadding.left}px`,
+                      position: 'relative',
+                      backgroundColor: applyPrintPaperTint ? activePaperSurfaceColor : '#ffffff',
+                      color: printPaperInk,
                     }}
                   >
-                    <span className="truncate max-w-[33%] text-left font-medium">
-                      {smartHeaderLeft}
-                    </span>
-                    <span className="text-center font-semibold text-neutral-700">
-                      {hPageText}
-                    </span>
-                    <span className="truncate max-w-[33%] text-right font-medium">
-                      {smartHeaderRight}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="print-page-header">
-                    <span className="truncate max-w-[33%] text-left font-medium">
-                      {smartHeaderLeft}
-                    </span>
-                    <span className="text-center font-semibold text-neutral-700">
-                      {hPageText}
-                    </span>
-                    <span className="truncate max-w-[33%] text-right font-medium">
-                      {smartHeaderRight}
-                    </span>
-                  </div>
-                )
-              )}
+                    {/* Ghost Watermark in Dedicated Print Sheet */}
+                    {docWatermark.trim() && (
+                      <div className="watermark-overlay">
+                        <span className="watermark-text">{docWatermark.trim()}</span>
+                      </div>
+                    )}
 
-              {/* Sliced Document Body for This Page */}
-              <div
-                className={`print-page-body ProseMirror ${
-                  tableBetterViewGrids ? 'preview-better-grids' : ''
-                } ${highContrastMode ? 'text-black font-medium' : ''}`}
-                style={{
-                  position: 'relative',
-                  zIndex: 1,
-                  height: doNotAddHeaderFooterToPrintArea ? `${effectivePrintableHeight}px` : undefined,
-                  maxHeight: doNotAddHeaderFooterToPrintArea ? `${effectivePrintableHeight}px` : undefined,
-                }}
-                dangerouslySetInnerHTML={{ __html: chunk }}
-              />
+                    {/* Running Header on Every Page */}
+                    {printHeadersFooters && isHeaderActive && (
+                      doNotAddHeaderFooterToPrintArea ? (
+                        <div
+                          className="print-page-header-in-margin"
+                          style={{
+                            position: 'absolute',
+                            top: `${Math.max(6, Math.round(activeMarginPadding.top * 0.22))}px`,
+                            left: `${activeMarginPadding.left}px`,
+                            right: `${activeMarginPadding.right}px`,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            borderBottom: `1px solid ${applyPrintPaperTint && isDarkPaperSurface ? '#4b5563' : '#cbd5e1'}`,
+                            paddingBottom: '3px',
+                            fontSize: '11px',
+                            color: applyPrintPaperTint && isDarkPaperSurface ? '#9ca3af' : '#64748b',
+                            zIndex: 20,
+                          }}
+                        >
+                          <span className="truncate max-w-[33%] text-left font-medium">
+                            {smartHeaderLeft}
+                          </span>
+                          <span className={`text-center font-semibold ${applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-100' : 'text-neutral-700'}`}>
+                            {hPageText}
+                          </span>
+                          <span className="truncate max-w-[33%] text-right font-medium">
+                            {smartHeaderRight}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="print-page-header">
+                          <span className="truncate max-w-[33%] text-left font-medium">
+                            {smartHeaderLeft}
+                          </span>
+                          <span className={`text-center font-semibold ${applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-100' : 'text-neutral-700'}`}>
+                            {hPageText}
+                          </span>
+                          <span className="truncate max-w-[33%] text-right font-medium">
+                            {smartHeaderRight}
+                          </span>
+                        </div>
+                      )
+                    )}
 
-              {/* Running Footer on Every Page with Bottom Indent */}
-              {printHeadersFooters && isFooterActive && (
-                doNotAddHeaderFooterToPrintArea ? (
-                  <div
-                    className="print-page-footer-in-margin"
-                    style={{
-                      position: 'absolute',
-                      bottom: `${Math.max(6, Math.round(activeMarginPadding.bottom * 0.22))}px`,
-                      left: `${activeMarginPadding.left}px`,
-                      right: `${activeMarginPadding.right}px`,
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      borderTop: '1px solid #cbd5e1',
-                      paddingTop: '3px',
-                      fontSize: '11px',
-                      color: '#64748b',
-                      zIndex: 20,
-                    }}
-                  >
-                    <span className="truncate max-w-[33%] text-left font-medium">
-                      {smartFooterLeft}
-                    </span>
-                    <span className="text-center font-bold text-neutral-800">
-                      {fPageText}
-                    </span>
-                    <span className="truncate max-w-[33%] text-right font-medium">
-                      {smartFooterRight}
-                    </span>
+                    {/* Sliced Document Body for This Page */}
+                    <div
+                      className={`print-page-body ProseMirror ${
+                        tableBetterViewGrids ? 'preview-better-grids' : ''
+                      } ${highContrastMode ? 'text-black font-medium' : ''}`}
+                      style={{
+                        position: 'relative',
+                        zIndex: 1,
+                        height: doNotAddHeaderFooterToPrintArea ? `${effectivePrintableHeight}px` : undefined,
+                        maxHeight: doNotAddHeaderFooterToPrintArea ? `${effectivePrintableHeight}px` : undefined,
+                      }}
+                      dangerouslySetInnerHTML={{ __html: chunk }}
+                    />
+
+                    {/* Running Footer on Every Page with Bottom Indent */}
+                    {printHeadersFooters && isFooterActive && (
+                      doNotAddHeaderFooterToPrintArea ? (
+                        <div
+                          className="print-page-footer-in-margin"
+                          style={{
+                            position: 'absolute',
+                            bottom: `${Math.max(6, Math.round(activeMarginPadding.bottom * 0.22))}px`,
+                            left: `${activeMarginPadding.left}px`,
+                            right: `${activeMarginPadding.right}px`,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            borderTop: `1px solid ${applyPrintPaperTint && isDarkPaperSurface ? '#4b5563' : '#cbd5e1'}`,
+                            paddingTop: '3px',
+                            fontSize: '11px',
+                            color: applyPrintPaperTint && isDarkPaperSurface ? '#9ca3af' : '#64748b',
+                            zIndex: 20,
+                          }}
+                        >
+                          <span className="truncate max-w-[33%] text-left font-medium">
+                            {smartFooterLeft}
+                          </span>
+                          <span className={`text-center font-bold ${applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-100' : 'text-neutral-800'}`}>
+                            {fPageText}
+                          </span>
+                          <span className="truncate max-w-[33%] text-right font-medium">
+                            {smartFooterRight}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="print-page-footer">
+                          <span className="truncate max-w-[33%] text-left font-medium">
+                            {smartFooterLeft}
+                          </span>
+                          <span className={`text-center font-bold ${applyPrintPaperTint && isDarkPaperSurface ? 'text-neutral-100' : 'text-neutral-800'}`}>
+                            {fPageText}
+                          </span>
+                          <span className="truncate max-w-[33%] text-right font-medium">
+                            {smartFooterRight}
+                          </span>
+                        </div>
+                      )
+                    )}
                   </div>
-                ) : (
-                  <div className="print-page-footer">
-                    <span className="truncate max-w-[33%] text-left font-medium">
-                      {smartFooterLeft}
-                    </span>
-                    <span className="text-center font-bold text-neutral-800">
-                      {fPageText}
-                    </span>
-                    <span className="truncate max-w-[33%] text-right font-medium">
-                      {smartFooterRight}
-                    </span>
-                  </div>
-                )
-              )}
-            </div>
-          );
-        })}
-      </div>
+                );
+              })}
+            </div>,
+            document.body
+          )
+        : null}
 
       {/* Embedded CSS for Preview Fidelity */}
       <style>{`
@@ -2955,7 +3224,7 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
           table-layout: auto !important;
           border-collapse: collapse !important;
           box-sizing: border-box !important;
-          border: 1.5px solid #111827 !important;
+          border: 1.5px solid ${applyPrintPaperTint && isDarkPaperSurface ? '#4b5563' : '#111827'} !important;
         }
         .print-preview-body col {
           width: auto !important;
@@ -2968,14 +3237,36 @@ export const PrintBackstageSection: React.FC<PrintBackstageSectionProps> = ({
           overflow-wrap: anywhere !important;
           word-break: normal !important;
           white-space: normal !important;
-          border: 1px solid #111827 !important;
+          border: 1px solid ${applyPrintPaperTint && isDarkPaperSurface ? '#4b5563' : '#111827'} !important;
           padding: 8px 12px !important;
           vertical-align: top !important;
         }
         .print-preview-body th {
-          background-color: #f1f5f9 !important;
-          color: #0f172a !important;
+          background-color: ${
+            !printBackgroundGraphics && !highContrastMode
+              ? 'transparent'
+              : applyPrintPaperTint && isDarkPaperSurface
+              ? '#374151'
+              : '#f1f5f9'
+          } !important;
+          color: ${applyPrintPaperTint && isDarkPaperSurface ? '#f9fafb' : '#0f172a'} !important;
           font-weight: 700 !important;
+        }
+        ${
+          applyPrintPaperTint && isDarkPaperSurface
+            ? `
+        .print-preview-body h1,
+        .print-preview-body h2,
+        .print-preview-body h3,
+        .print-preview-body h4,
+        .print-preview-body h5,
+        .print-preview-body h6,
+        .print-preview-body p,
+        .print-preview-body li {
+          color: #f3f4f6 !important;
+        }
+        `
+            : ''
         }
         .print-preview-body img[data-alignment="left"],
         .print-preview-body p[style*="text-align: left"] img,

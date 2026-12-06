@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Editor } from '@tiptap/react';
 import { findTable, CellSelection, TableMap } from '@tiptap/pm/tables';
 import {
@@ -180,10 +180,19 @@ export const TableToolsSidebar: React.FC<TableToolsSidebarProps> = ({
     };
   }, [editor]);
 
+  const notifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (notifyTimerRef.current) clearTimeout(notifyTimerRef.current);
+    };
+  }, []);
+
   const notify = (msg: string) => {
     setLastFeedback(msg);
     if (onNotify) onNotify(msg);
-    setTimeout(() => setLastFeedback(null), 3500);
+    if (notifyTimerRef.current) clearTimeout(notifyTimerRef.current);
+    notifyTimerRef.current = setTimeout(() => setLastFeedback(null), 3500);
   };
 
   const isInsertMode = createNewCol && createNewRow;

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Editor } from '@tiptap/react';
 import { Search, X, ChevronRight, ChevronLeft, Replace, Check } from 'lucide-react';
 
@@ -106,6 +106,16 @@ export const FindReplaceModal: React.FC<FindReplaceModalProps> = ({ editor, onCl
     jumpToMatch(matches[prevIndex], prevIndex);
   };
 
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    };
+  }, []);
+
   const handleReplace = () => {
     if (!editor || matches.length === 0) return;
     const current = matches[activeIdx] || matches[0];
@@ -119,9 +129,11 @@ export const FindReplaceModal: React.FC<FindReplaceModalProps> = ({ editor, onCl
       .run();
 
     setFeedback('Replaced 1 match');
-    setTimeout(() => setFeedback(''), 2500);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setFeedback(''), 2500);
 
-    setTimeout(() => {
+    if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    jumpTimerRef.current = setTimeout(() => {
       if (matches.length > 1) {
         const next = Math.min(activeIdx, matches.length - 2);
         if (matches[next]) {
@@ -148,7 +160,8 @@ export const FindReplaceModal: React.FC<FindReplaceModalProps> = ({ editor, onCl
       .run();
 
     setFeedback(`Replaced ${count} ${count === 1 ? 'match' : 'matches'}`);
-    setTimeout(() => setFeedback(''), 3000);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setFeedback(''), 3000);
     setActiveIdx(0);
   };
 

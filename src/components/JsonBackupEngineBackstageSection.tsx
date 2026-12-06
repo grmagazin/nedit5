@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings, DocumentStats } from '../types';
 import {
@@ -10,9 +10,12 @@ import {
   restoreJsonBackup,
   saveJsonBackupToCache,
   loadJsonBackupFromCache,
+  asyncLoadJsonBackupFromCache,
   clearJsonBackupCache,
   getSampleJsonBackup,
 } from '../utils/jsonBackupHandler';
+import { sanitizeImportedHtml } from '../utils/htmlSanitizer';
+import { printEngineDocumentation } from '../utils/printEngineDocs';
 import {
   Download,
   Upload,
@@ -37,6 +40,7 @@ import {
   Database,
   Binary,
   Cpu,
+  Printer,
 } from 'lucide-react';
 
 interface JsonBackupEngineBackstageSectionProps {
@@ -69,62 +73,69 @@ export const JsonBackupEngineBackstageSection: React.FC<JsonBackupEngineBackstag
   );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const notify = (msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 4000);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => setStatusMessage(null), 4000);
   };
 
-  // Load cached backup on mount
+  // Load cached backup metadata + full IndexedDB payload on mount
   useEffect(() => {
-    const cached = loadJsonBackupFromCache();
-    if (cached) {
-      setCachedBackupMeta(cached);
-    }
+    let active = true;
+    const cachedMeta = loadJsonBackupFromCache();
+    if (cachedMeta) setCachedBackupMeta(cachedMeta);
+    void asyncLoadJsonBackupFromCache().then((full) => {
+      if (active && full) setCachedBackupMeta(full);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Update iframe preview when inspectResult changes or view changes
-  useEffect(() => {
-    if (inspectorView === 'preview' && previewIframeRef.current && inspectResult?.backupDoc?.document?.htmlContent) {
-      const doc = previewIframeRef.current.contentDocument;
-      if (doc) {
-        const isDark = inspectResult.backupDoc.document.settings?.isDarkMode || inspectResult.backupDoc.document.settings?.pageColor === '#0f172a' || inspectResult.backupDoc.document.settings?.pageColor === '#18181b';
-        const pageBg = inspectResult.backupDoc.document.settings?.pageColor || (isDark ? '#0f172a' : '#ffffff');
-        const textColor = isDark ? '#f8fafc' : '#1e293b';
+  const previewSrcDoc = useMemo(() => {
+    if (!inspectResult?.backupDoc?.document?.htmlContent) return '';
+    const isDark =
+      inspectResult.backupDoc.document.settings?.isDarkMode ||
+      inspectResult.backupDoc.document.settings?.pageColor === '#0f172a' ||
+      inspectResult.backupDoc.document.settings?.pageColor === '#18181b';
+    const pageBg = inspectResult.backupDoc.document.settings?.pageColor || (isDark ? '#0f172a' : '#ffffff');
+    const textColor = isDark ? '#f8fafc' : '#1e293b';
+    const safeBody = sanitizeImportedHtml(inspectResult.backupDoc.document.htmlContent);
 
-        doc.open();
-        doc.write(`
-          <!DOCTYPE html>
-          <html>
-            <head>
-              <meta charset="utf-8">
-              <style>
-                body {
-                  font-family: Calibri, 'Segoe UI', Arial, sans-serif;
-                  line-height: 1.6;
-                  color: ${textColor};
-                  background-color: ${pageBg};
-                  padding: 32px;
-                  margin: 0;
-                  box-sizing: border-box;
-                }
-                table { width: 100%; border-collapse: collapse; margin: 16px 0; }
-                th, td { border: 1px solid #cbd5e1; padding: 8px 12px; }
-                th { background: rgba(0,0,0,0.05); }
-                img { max-width: 100%; height: auto; border-radius: 6px; }
-                blockquote { border-left: 4px solid #f59e0b; margin: 16px 0; padding-left: 16px; font-style: italic; }
-              </style>
-            </head>
-            <body>
-              ${inspectResult.backupDoc.document.htmlContent}
-            </body>
-          </html>
-        `);
-        doc.close();
+    return `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <style>
+      body {
+        font-family: Calibri, 'Segoe UI', Arial, sans-serif;
+        line-height: 1.6;
+        color: ${textColor};
+        background-color: ${pageBg};
+        padding: 32px;
+        margin: 0;
+        box-sizing: border-box;
       }
-    }
-  }, [inspectorView, inspectResult]);
+      table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+      th, td { border: 1px solid #cbd5e1; padding: 8px 12px; }
+      th { background: rgba(0,0,0,0.05); }
+      img { max-width: 100%; height: auto; border-radius: 6px; }
+      blockquote { border-left: 4px solid #f59e0b; margin: 16px 0; padding-left: 16px; font-style: italic; }
+    </style>
+  </head>
+  <body>${safeBody}</body>
+</html>`;
+  }, [inspectResult]);
 
   // Handle Generate and Save / Download JSON Backup
   const handleDownloadBackup = async (minify: boolean = false) => {
@@ -136,7 +147,7 @@ export const JsonBackupEngineBackstageSection: React.FC<JsonBackupEngineBackstag
 
       triggerJsonDownload(backupDoc, customFilename, minify);
       saveJsonBackupToCache(backupDoc);
-      setCachedBackupMeta(loadJsonBackupFromCache());
+      setCachedBackupMeta({ ...(loadJsonBackupFromCache() || {}), backupDoc });
 
       // Also set as active inspection result
       const jsonStr = minify ? JSON.stringify(backupDoc) : JSON.stringify(backupDoc, null, 2);
@@ -172,7 +183,7 @@ export const JsonBackupEngineBackstageSection: React.FC<JsonBackupEngineBackstag
 
         setInspectResult(result);
         saveJsonBackupToCache(result.backupDoc);
-        setCachedBackupMeta(loadJsonBackupFromCache());
+        setCachedBackupMeta({ ...(loadJsonBackupFromCache() || {}), backupDoc: result.backupDoc });
 
         notify(`Loaded and parsed "${file.name}" (${(result.fileSizeBytes / 1024).toFixed(1)} KB)`);
       } catch (err: any) {
@@ -215,7 +226,7 @@ export const JsonBackupEngineBackstageSection: React.FC<JsonBackupEngineBackstag
     const parsed = parseJsonBackupString(jsonStr);
     setInspectResult(parsed);
     saveJsonBackupToCache(sample);
-    setCachedBackupMeta(loadJsonBackupFromCache());
+    setCachedBackupMeta({ ...(loadJsonBackupFromCache() || {}), backupDoc: sample });
     notify('Loaded Sample JSON Backup with base64 embedded diagrams.');
   };
 
@@ -243,7 +254,8 @@ export const JsonBackupEngineBackstageSection: React.FC<JsonBackupEngineBackstag
     if (!inspectResult) return;
     navigator.clipboard.writeText(inspectResult.formattedJson);
     setCopiedSnippet(true);
-    setTimeout(() => setCopiedSnippet(false), 2500);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedSnippet(false), 2500);
   };
 
   return (
@@ -273,7 +285,7 @@ export const JsonBackupEngineBackstageSection: React.FC<JsonBackupEngineBackstag
           </div>
 
           {/* Header Right Actions */}
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 engine-no-print">
             {/* Restore to Editor Button */}
             {inspectResult?.backupDoc?.document && (
               <button
@@ -285,6 +297,15 @@ export const JsonBackupEngineBackstageSection: React.FC<JsonBackupEngineBackstag
                 <span>Restore to Editor</span>
               </button>
             )}
+
+            <button
+              onClick={() => printEngineDocumentation('JSON Backup Engine Documentation')}
+              className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
+              title="Print JSON Backup Engine Documentation"
+            >
+              <Printer size={14} />
+              <span>Print Docs</span>
+            </button>
 
             <button
               onClick={onClose}
@@ -782,10 +803,10 @@ export const JsonBackupEngineBackstageSection: React.FC<JsonBackupEngineBackstag
                     </div>
                     <div className="w-full h-[520px] rounded-lg border border-neutral-300 overflow-hidden shadow-inner bg-white">
                       <iframe
-                        ref={previewIframeRef}
                         title="Document Sandbox"
                         className="w-full h-full border-none"
-                        sandbox="allow-same-origin"
+                        sandbox=""
+                        srcDoc={previewSrcDoc}
                       />
                     </div>
                   </div>

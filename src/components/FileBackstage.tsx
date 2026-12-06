@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings, DocumentStats } from '../types';
 import {
@@ -16,6 +16,9 @@ import {
   Clock,
   User,
 } from 'lucide-react';
+import { escapeHtmlText } from '../utils/htmlSanitizer';
+import { exportSimpleDocFromHtml, triggerFileDownload } from '../utils/simpleDocExport';
+import { printEngineDocumentation } from '../utils/printEngineDocs';
 
 const InfoSetupSection = React.lazy(
   () => import('./InfoSetupSection')
@@ -69,6 +72,7 @@ interface FileBackstageProps {
   onToggleAutoSave?: (enabled: boolean) => void;
   onCleanLocalStorage?: () => void;
   initialTab?: BackstageTab;
+  totalPages?: number;
 }
 
 export type BackstageTab = 'info' | 'new' | 'open' | 'backup' | 'docx' | 'htmlzip' | 'odf' | 'markdown' | 'pdf' | 'save' | 'print';
@@ -85,9 +89,26 @@ export const FileBackstage: React.FC<FileBackstageProps> = ({
   onToggleAutoSave,
   onCleanLocalStorage,
   initialTab = 'info',
+  totalPages = 1,
 }) => {
   const [activeTab, setActiveTab] = useState<BackstageTab>(initialTab);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const saveMsgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const revokeTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const showTimedSuccessMsg = (msg: string) => {
+    setSaveSuccessMsg(msg);
+    if (saveMsgTimerRef.current) clearTimeout(saveMsgTimerRef.current);
+    saveMsgTimerRef.current = setTimeout(() => setSaveSuccessMsg(null), 3000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (saveMsgTimerRef.current) clearTimeout(saveMsgTimerRef.current);
+      revokeTimersRef.current.forEach((t) => clearTimeout(t));
+      revokeTimersRef.current = [];
+    };
+  }, []);
 
   useEffect(() => {
     if (initialTab) {
@@ -95,13 +116,48 @@ export const FileBackstage: React.FC<FileBackstageProps> = ({
     }
   }, [initialTab]);
 
+  // Intercept Ctrl+P / Cmd+P while viewing Backstage Documentation tabs
+  // so the user prints the Engine Documentation rather than a blank page.
+  useEffect(() => {
+    const printableDocTabs: BackstageTab[] = [
+      'docx',
+      'odf',
+      'htmlzip',
+      'markdown',
+      'backup',
+      'info',
+      'open',
+      'save',
+    ];
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        if (printableDocTabs.includes(activeTab)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          printEngineDocumentation(`${activeTab.toUpperCase()} Engine Documentation`);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDownCapture, true);
+    return () => window.removeEventListener('keydown', onKeyDownCapture, true);
+  }, [activeTab]);
+
+  const handleExportSimpleDoc = () => {
+    if (!editor) return;
+    const baseName = (settings.title || 'Document').replace(/\.(docx|doc)$/i, '');
+    const blob = exportSimpleDocFromHtml(editor.getHTML(), baseName);
+    triggerFileDownload(blob, `${baseName}.doc`);
+    showTimedSuccessMsg(`Downloaded simple Word document "${baseName}.doc"!`);
+  };
+
   const handleExportHtml = () => {
     if (!editor) return;
+    const safeTitle = escapeHtmlText(settings.title || 'Document');
     const htmlContent = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>${settings.title}</title>
+<title>${safeTitle}</title>
 <style>
   body { font-family: 'Calibri', 'Segoe UI', sans-serif; line-height: 1.6; color: #1f2937; max-width: 850px; margin: 40px auto; padding: 20px; }
   h1 { color: #185abd; font-size: 28px; }
@@ -110,6 +166,10 @@ export const FileBackstage: React.FC<FileBackstageProps> = ({
   th, td { border: 1px solid #d1d5db; padding: 8px 12px; }
   th { background-color: #f3f4f6; }
   blockquote { border-left: 4px solid #185abd; padding-left: 16px; color: #4b5563; font-style: italic; background: #f9fafb; }
+  ul[data-type="taskList"] { list-style: none; padding-left: 4px; }
+  li[data-type="taskItem"] { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; }
+  .tiptap-math-inline, .tiptap-math-block { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #f8fafc; padding: 2px 6px; border-radius: 4px; }
+  hr.word-page-break, .word-page-break { border: 0; border-top: 2px dashed #cbd5e1; page-break-after: always; break-after: page; }
 </style>
 </head>
 <body>
@@ -122,10 +182,11 @@ ${editor.getHTML()}
     const link = document.createElement('a');
     link.href = url;
     link.download = `${settings.title || 'Document'}.html`;
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
-    setSaveSuccessMsg('Downloaded Word-compatible HTML document!');
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
+    document.body.removeChild(link);
+    revokeTimersRef.current.push(setTimeout(() => URL.revokeObjectURL(url), 1500));
+    showTimedSuccessMsg('Downloaded Word-compatible HTML document!');
   };
 
   const handleExportText = () => {
@@ -136,34 +197,21 @@ ${editor.getHTML()}
     const link = document.createElement('a');
     link.href = url;
     link.download = `${settings.title || 'Document'}.txt`;
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(url);
-    setSaveSuccessMsg('Downloaded plain text file!');
-    setTimeout(() => setSaveSuccessMsg(null), 3000);
-  };
-
-  const handleOpenFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !editor) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-      editor.commands.setContent(content);
-      onUpdateSettings({ title: file.name.replace(/\.[^/.]+$/, '') });
-      onClose();
-    };
-    reader.readAsText(file);
+    document.body.removeChild(link);
+    revokeTimersRef.current.push(setTimeout(() => URL.revokeObjectURL(url), 1500));
+    showTimedSuccessMsg('Downloaded plain text file!');
   };
 
   return (
     <div
       id="word-file-backstage"
-      className="fixed inset-0 bg-[#f3f2f1] z-[99990] flex select-none no-print animate-in fade-in duration-150"
+      className="fixed inset-0 bg-[#f3f2f1] z-[99990] flex select-none backstage-root animate-in fade-in duration-150"
       style={{ position: 'fixed', zIndex: 99990 }}
     >
       {/* Left Backstage Navigation (Microsoft Word deep blue) */}
-      <div className="w-56 bg-[#185abd] text-white flex flex-col justify-between p-3 shrink-0 shadow-lg">
+      <div className="w-56 bg-[#185abd] text-white flex flex-col justify-between p-3 shrink-0 shadow-lg backstage-left-nav engine-no-print">
         <div>
           {/* Back Arrow button */}
           <button
@@ -342,10 +390,8 @@ ${editor.getHTML()}
               autoSaveEnabled={autoSaveEnabled}
               onToggleAutoSave={onToggleAutoSave}
               onCleanLocalStorage={onCleanLocalStorage}
-              onShowMessage={(msg) => {
-                setSaveSuccessMsg(msg);
-                setTimeout(() => setSaveSuccessMsg(null), 3000);
-              }}
+              totalPages={totalPages}
+              onShowMessage={showTimedSuccessMsg}
             />
           </React.Suspense>
         )}
@@ -390,10 +436,7 @@ ${editor.getHTML()}
               onClose={onClose}
               onUpdateSettings={onUpdateSettings}
               onSwitchTab={(tab) => setActiveTab(tab)}
-              onShowMessage={(msg) => {
-                setSaveSuccessMsg(msg);
-                setTimeout(() => setSaveSuccessMsg(null), 3500);
-              }}
+              onShowMessage={showTimedSuccessMsg}
             />
           </React.Suspense>
         )}
@@ -439,25 +482,34 @@ ${editor.getHTML()}
                 </button>
               </div>
 
-              {/* Microsoft Word (.docx) Card */}
+              {/* Microsoft Word (.docx & simple .doc) Card */}
               <div className="border border-blue-200 bg-blue-50/20 rounded-lg p-4 hover:shadow-md transition-shadow sm:col-span-2">
                 <div className="flex items-center space-x-3 mb-2">
                   <div className="p-2 bg-blue-100 text-[#185abd] rounded font-black text-sm">
                     W
                   </div>
                   <div>
-                    <h3 className="font-semibold text-sm text-neutral-800">Microsoft Word (.docx) Document</h3>
+                    <h3 className="font-semibold text-sm text-neutral-800">Microsoft Word (.docx / simple .doc) Document</h3>
                     <p className="text-[11px] text-neutral-500">
-                      Standard ECMA-376 OpenXML document with formatted headings, preserved tables, inline images, and native desktop Word styling.
+                      Standard ECMA-376 OpenXML (.docx) or lightweight universal Word (.doc) format with formatted headings, tables, and embedded images.
                     </p>
                   </div>
                 </div>
-                <button
-                  onClick={() => setActiveTab('docx')}
-                  className="mt-2 w-full py-2 bg-[#185abd] hover:bg-[#114b9c] text-white rounded text-xs font-semibold flex items-center justify-center space-x-2 cursor-pointer shadow-xs"
-                >
-                  <span>Open Microsoft Word (.docx) Engine</span>
-                </button>
+                <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    onClick={() => setActiveTab('docx')}
+                    className="py-2 bg-[#185abd] hover:bg-[#114b9c] text-white rounded text-xs font-semibold flex items-center justify-center space-x-2 cursor-pointer shadow-xs"
+                  >
+                    <span>Open Microsoft Word (.docx / .doc) Engine</span>
+                  </button>
+                  <button
+                    onClick={handleExportSimpleDoc}
+                    className="py-2 bg-white hover:bg-blue-50 text-[#185abd] border border-blue-300 rounded text-xs font-semibold flex items-center justify-center space-x-2 cursor-pointer"
+                  >
+                    <Download size={14} />
+                    <span>Save Simple Word (.doc)</span>
+                  </button>
+                </div>
               </div>
 
               {/* HTML + Images ZIP Package Card */}

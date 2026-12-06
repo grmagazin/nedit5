@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings, DocumentStats } from '../types';
 import {
@@ -10,9 +10,12 @@ import {
   restoreMarkdownToEditor,
   saveMarkdownToLocalCache,
   loadMarkdownFromLocalCache,
+  asyncLoadMarkdownFromLocalCache,
   clearMarkdownLocalCache,
   getSampleMarkdown,
 } from '../utils/markdownHandler';
+import { sanitizeImportedHtml } from '../utils/htmlSanitizer';
+import { printEngineDocumentation } from '../utils/printEngineDocs';
 import {
   Download,
   Upload,
@@ -40,6 +43,7 @@ import {
   Cpu,
   Hash,
   ExternalLink,
+  Printer,
 } from 'lucide-react';
 
 interface MarkdownEngineBackstageSectionProps {
@@ -73,15 +77,25 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
   const [cachedPackageMeta, setCachedPackageMeta] = useState<any | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const notify = (msg: string) => {
     setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 4000);
+    if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = setTimeout(() => setStatusMessage(null), 4000);
   };
 
-  // Convert current active editor content on mount as default inspection result
+  // Convert current active editor content on mount and hydrate cache from IndexedDB
   useEffect(() => {
+    let active = true;
     try {
       const pkg = htmlToMarkdownPackage(editor, settings, stats, includeFrontmatter);
       const parsed = parseMarkdownString(pkg.markdownContent);
@@ -90,64 +104,63 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
       console.error('Error generating initial markdown snapshot:', e);
     }
 
-    const cached = loadMarkdownFromLocalCache();
-    if (cached) {
-      setCachedPackageMeta(cached);
+    const cachedMeta = loadMarkdownFromLocalCache();
+    if (cachedMeta) {
+      setCachedPackageMeta(cachedMeta);
     }
+    void asyncLoadMarkdownFromLocalCache().then((full) => {
+      if (active && full) setCachedPackageMeta(full);
+    });
+    return () => {
+      active = false;
+    };
   }, [includeFrontmatter]);
 
-  // Update iframe preview when inspectResult changes or view changes
-  useEffect(() => {
-    if (inspectorView === 'preview' && previewIframeRef.current && inspectResult?.packageDoc?.htmlContent) {
-      const doc = previewIframeRef.current.contentDocument;
-      if (doc) {
-        const isDark = inspectResult.packageDoc.settings.isDarkMode || inspectResult.packageDoc.settings.pageColor === '#0f172a' || inspectResult.packageDoc.settings.pageColor === '#18181b';
-        const pageBg = inspectResult.packageDoc.settings.pageColor || (isDark ? '#0f172a' : '#ffffff');
-        const textColor = isDark ? '#f8fafc' : '#1e293b';
+  const previewSrcDoc = useMemo(() => {
+    if (!inspectResult?.packageDoc?.htmlContent) return '';
+    const isDark =
+      inspectResult.packageDoc.settings.isDarkMode ||
+      inspectResult.packageDoc.settings.pageColor === '#0f172a' ||
+      inspectResult.packageDoc.settings.pageColor === '#18181b';
+    const pageBg = inspectResult.packageDoc.settings.pageColor || (isDark ? '#0f172a' : '#ffffff');
+    const textColor = isDark ? '#f8fafc' : '#1e293b';
+    const safeBody = sanitizeImportedHtml(inspectResult.packageDoc.htmlContent);
 
-        doc.open();
-        doc.write(`
-          <!DOCTYPE html>
-          <html>
-            <head>
-              <meta charset="utf-8">
-              <style>
-                body {
-                  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-                  line-height: 1.65;
-                  color: ${textColor};
-                  background-color: ${pageBg};
-                  padding: 36px;
-                  max-width: 860px;
-                  margin: 0 auto;
-                  box-sizing: border-box;
-                }
-                h1 { color: ${isDark ? '#60a5fa' : '#1e3a8a'}; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px; margin-top: 16px; }
-                h2 { color: ${isDark ? '#93c5fd' : '#1d4ed8'}; border-bottom: 1px solid #f1f5f9; padding-bottom: 6px; margin-top: 24px; }
-                h3 { color: ${isDark ? '#bfdbfe' : '#2563eb'}; margin-top: 20px; }
-                table { width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 13px; }
-                th, td { border: 1px solid #cbd5e1; padding: 10px 14px; text-align: left; }
-                th { background: rgba(99, 102, 241, 0.08); font-weight: 600; color: #4338ca; }
-                blockquote { border-left: 4px solid #6366f1; margin: 18px 0; padding: 6px 18px; background: rgba(99, 102, 241, 0.04); font-style: italic; border-radius: 0 4px 4px 0; }
-                img { max-width: 100%; height: auto; border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,0.1); margin: 16px 0; }
-                code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; color: #db2777; }
-                pre { background: #0f172a; color: #f8fafc; padding: 16px; border-radius: 8px; overflow-x: auto; font-family: monospace; font-size: 12px; }
-                pre code { background: transparent; color: inherit; padding: 0; }
-                ul[data-type="taskList"], ul { padding-left: 24px; }
-                li[data-type="taskItem"] { list-style: none; display: flex; align-items: flex-start; margin: 6px 0; margin-left: -20px; }
-                li[data-type="taskItem"] input[type="checkbox"] { margin-right: 8px; margin-top: 5px; }
-                hr { border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0; }
-              </style>
-            </head>
-            <body>
-              ${inspectResult.packageDoc.htmlContent}
-            </body>
-          </html>
-        `);
-        doc.close();
+    return `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        line-height: 1.65;
+        color: ${textColor};
+        background-color: ${pageBg};
+        padding: 36px;
+        max-width: 860px;
+        margin: 0 auto;
+        box-sizing: border-box;
       }
-    }
-  }, [inspectorView, inspectResult]);
+      h1 { color: ${isDark ? '#60a5fa' : '#1e3a8a'}; border-bottom: 2px solid #e2e8f0; padding-bottom: 8px; margin-top: 16px; }
+      h2 { color: ${isDark ? '#93c5fd' : '#1d4ed8'}; border-bottom: 1px solid #f1f5f9; padding-bottom: 6px; margin-top: 24px; }
+      h3 { color: ${isDark ? '#bfdbfe' : '#2563eb'}; margin-top: 20px; }
+      table { width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 13px; }
+      th, td { border: 1px solid #cbd5e1; padding: 10px 14px; text-align: left; }
+      th { background: rgba(99, 102, 241, 0.08); font-weight: 600; color: #4338ca; }
+      blockquote { border-left: 4px solid #6366f1; margin: 18px 0; padding: 6px 18px; background: rgba(99, 102, 241, 0.04); font-style: italic; border-radius: 0 4px 4px 0; }
+      img { max-width: 100%; height: auto; border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,0.1); margin: 16px 0; }
+      code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; color: #db2777; }
+      pre { background: #0f172a; color: #f8fafc; padding: 16px; border-radius: 8px; overflow-x: auto; font-family: monospace; font-size: 12px; }
+      pre code { background: transparent; color: inherit; padding: 0; }
+      ul[data-type="taskList"], ul { padding-left: 24px; }
+      li[data-type="taskItem"] { list-style: none; display: flex; align-items: flex-start; margin: 6px 0; margin-left: -20px; }
+      li[data-type="taskItem"] input[type="checkbox"] { margin-right: 8px; margin-top: 5px; }
+      hr { border: 0; border-top: 1px solid #e2e8f0; margin: 24px 0; }
+    </style>
+  </head>
+  <body>${safeBody}</body>
+</html>`;
+  }, [inspectResult]);
 
   // Handle Generate and Download Markdown file
   const handleDownloadMarkdown = (withFrontmatter: boolean = includeFrontmatter) => {
@@ -159,7 +172,7 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
       triggerMarkdownDownload(pkg, customFilename);
 
       saveMarkdownToLocalCache(pkg);
-      setCachedPackageMeta(loadMarkdownFromLocalCache());
+      setCachedPackageMeta({ ...(loadMarkdownFromLocalCache() || {}), packageDoc: pkg });
 
       const parsed = parseMarkdownString(pkg.markdownContent);
       setInspectResult(parsed);
@@ -193,7 +206,7 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
 
         setInspectResult(result);
         saveMarkdownToLocalCache(result.packageDoc);
-        setCachedPackageMeta(loadMarkdownFromLocalCache());
+        setCachedPackageMeta({ ...(loadMarkdownFromLocalCache() || {}), packageDoc: result.packageDoc });
 
         const baseTitle = file.name.replace(/\.[^.]+$/, '');
         setCustomFilename(baseTitle.toLowerCase().replace(/[^a-z0-9_-]/g, '_'));
@@ -238,7 +251,7 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
     const parsed = parseMarkdownString(sample);
     setInspectResult(parsed);
     saveMarkdownToLocalCache(parsed.packageDoc);
-    setCachedPackageMeta(loadMarkdownFromLocalCache());
+    setCachedPackageMeta({ ...(loadMarkdownFromLocalCache() || {}), packageDoc: parsed.packageDoc });
     notify('Loaded Sample Markdown Specification with GFM Tables & Frontmatter.');
   };
 
@@ -252,7 +265,7 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
       const parsed = parseMarkdownString(pkg.markdownContent);
       setInspectResult(parsed);
       saveMarkdownToLocalCache(pkg);
-      setCachedPackageMeta(loadMarkdownFromLocalCache());
+      setCachedPackageMeta({ ...(loadMarkdownFromLocalCache() || {}), packageDoc: pkg });
       notify('Smart Scan complete: Markdown verified with 100% fidelity!');
     } catch (err: any) {
       console.error('Scan error:', err);
@@ -267,7 +280,8 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
     if (!inspectResult) return;
     navigator.clipboard.writeText(inspectResult.rawMarkdown);
     setCopiedSnippet(true);
-    setTimeout(() => setCopiedSnippet(false), 2500);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedSnippet(false), 2500);
   };
 
   return (
@@ -300,7 +314,7 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
           </div>
 
           {/* Header Right Actions */}
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 engine-no-print">
             {/* Restore to Editor Button */}
             {inspectResult?.packageDoc?.htmlContent && (
               <button
@@ -312,6 +326,15 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
                 <span>Restore to Editor</span>
               </button>
             )}
+
+            <button
+              onClick={() => printEngineDocumentation('Markdown Engine Documentation')}
+              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-[#4f46e5] border border-indigo-200 rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition-colors cursor-pointer"
+              title="Print Markdown Engine Documentation"
+            >
+              <Printer size={14} />
+              <span>Print Docs</span>
+            </button>
 
             <button
               onClick={onClose}
@@ -671,10 +694,10 @@ export const MarkdownEngineBackstageSection: React.FC<MarkdownEngineBackstageSec
                     </div>
                     <div className="w-full h-[520px] rounded-lg border border-neutral-300 overflow-hidden shadow-inner bg-white">
                       <iframe
-                        ref={previewIframeRef}
                         title="Markdown Sandbox"
                         className="w-full h-full border-none"
-                        sandbox="allow-same-origin"
+                        sandbox=""
+                        srcDoc={previewSrcDoc}
                       />
                     </div>
                   </div>

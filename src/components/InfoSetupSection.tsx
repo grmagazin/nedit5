@@ -1,7 +1,12 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Editor } from '@tiptap/react';
 import { DocumentSettings, DocumentStats, DocumentSnapshot } from '../types';
-import { calculateDocumentPages, formatSmartPageText } from '../utils/pageCalculator';
+import { formatSmartPageText } from '../utils/pageCalculator';
+import {
+  asyncSaveSnapshot,
+  cleanAllLocalDocumentCaches,
+  clearStorageCache,
+} from '../utils/indexedDbStorage';
 import {
   SmartHeaderFooterInput,
   SmartDocValues,
@@ -36,6 +41,7 @@ interface InfoSetupSectionProps {
   autoSaveEnabled?: boolean;
   onToggleAutoSave?: (enabled: boolean) => void;
   onCleanLocalStorage?: () => void;
+  totalPages?: number;
 }
 
 export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
@@ -48,6 +54,7 @@ export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
   autoSaveEnabled = true,
   onToggleAutoSave,
   onCleanLocalStorage,
+  totalPages = 1,
 }) => {
   // Estimated pages based on word count (approx 250 words per page)
   const estimatedPages = Math.max(1, Math.ceil((stats?.words || 1) / 250));
@@ -56,6 +63,15 @@ export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
   const [storageSizeKB, setStorageSizeKB] = useState<string>('0');
   const [showCleanConfirm, setShowCleanConfirm] = useState(false);
   const [cleanSuccessMsg, setCleanSuccessMsg] = useState<string | null>(null);
+  const cleanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (cleanTimerRef.current) clearTimeout(cleanTimerRef.current);
+      if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
+    };
+  }, []);
 
   const calculateStorageUsage = () => {
     try {
@@ -77,37 +93,23 @@ export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
     calculateStorageUsage();
   }, []);
 
-  const handleCleanStorage = () => {
+  const handleCleanStorage = async () => {
     if (onCleanLocalStorage) {
-      onCleanLocalStorage();
+      await Promise.resolve(onCleanLocalStorage());
     } else {
       try {
-        const keysToRemove = [
-          'wordpad_document_content',
-          'wordpad_document_settings',
-          'word_doc_snapshots',
-          'wordpad_json_backup_cache',
-          'wordpad_markdown_cache',
-          'wordpad_image_library',
-          'wordpad_recent_symbols',
-          'wordpad_autosave_enabled',
-        ];
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-          const k = localStorage.key(i);
-          if (k && (k.startsWith('wordpad_') || k.startsWith('word_'))) {
-            localStorage.removeItem(k);
-          }
-        }
-        keysToRemove.forEach((k) => localStorage.removeItem(k));
+        cleanAllLocalDocumentCaches();
+        await clearStorageCache();
       } catch (err) {
         console.error('Clean error:', err);
       }
     }
     setShowCleanConfirm(false);
     calculateStorageUsage();
-    setCleanSuccessMsg('Local storage successfully cleaned! Cached documents and data erased from browser.');
-    onShowMessage('Local storage cleaned! All offline cached document data wiped.');
-    setTimeout(() => setCleanSuccessMsg(null), 4000);
+    setCleanSuccessMsg('Local storage successfully cleaned! Cached documents erased while keeping your API key & spell dictionaries.');
+    onShowMessage('Local storage cleaned! Cached document data wiped.');
+    if (cleanTimerRef.current) clearTimeout(cleanTimerRef.current);
+    cleanTimerRef.current = setTimeout(() => setCleanSuccessMsg(null), 4000);
   };
 
   // Current values or defaults
@@ -118,11 +120,7 @@ export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
   const createdDate = settings.createdDate || '9/17/2026, 9:08:44 AM';
   const updatedDate = settings.updatedDate || '9/23/2026, 4:36:34 PM';
 
-  // Real multi-page calculation
-  const calculatedPages = useMemo(() => {
-    return calculateDocumentPages(editor, settings.pageSize, settings.orientation);
-  }, [editor?.state.doc, settings.pageSize, settings.orientation]);
-  const realTotalPages = Math.max(1, calculatedPages.length);
+  const realTotalPages = Math.max(1, totalPages);
 
   // Header settings
   const headerLeft = settings.headerLeft || '';
@@ -202,12 +200,13 @@ export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
     onUpdateSettings({ updatedDate: now });
     onSaveToLocalStorage();
     setJustSaved(true);
-    setTimeout(() => setJustSaved(false), 2000);
+    if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
+    justSavedTimerRef.current = setTimeout(() => setJustSaved(false), 2000);
     onShowMessage('Document properties & header/footer saved successfully!');
   };
 
   // Handle Save Snapshot
-  const handleSaveSnapshot = () => {
+  const handleSaveSnapshot = async () => {
     if (!editor) return;
     const now = getFormattedNow();
     const ver = settings.version ? `v${settings.version}` : 'v1.0';
@@ -222,14 +221,11 @@ export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
     };
 
     try {
-      const raw = localStorage.getItem('word_doc_snapshots');
-      const list = raw ? JSON.parse(raw) : [];
-      list.unshift(snap);
-      localStorage.setItem('word_doc_snapshots', JSON.stringify(list));
+      await asyncSaveSnapshot(snap, 6);
       onShowMessage(`Snapshot milestone "${snap.name}" recorded!`);
     } catch (err) {
       console.error('Snapshot save error:', err);
-      onShowMessage('Saved snapshot locally.');
+      onShowMessage('Could not save snapshot locally.');
     }
   };
 
@@ -533,7 +529,7 @@ export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
                   <div className="flex items-start space-x-2 text-xs text-red-900">
                     <AlertTriangle size={15} className="text-red-600 shrink-0 mt-0.5" />
                     <span>
-                      <strong>Clean Local Storage?</strong> This will erase all offline cached drafts, settings, and snapshots from this browser. Use this before logging off public PCs.
+                      <strong>Clean Local Storage?</strong> This will erase offline cached document drafts, settings, and old snapshots from this browser. Your spell-check dictionaries and locally saved Gemini API key are preserved (you can delete your API key manually in AI Assistant).
                     </span>
                   </div>
                   <div className="flex items-center space-x-2 justify-end">
@@ -558,7 +554,7 @@ export const InfoSetupSection: React.FC<InfoSetupSectionProps> = ({
 
             <p className="text-[10px] text-neutral-500 leading-normal">
               <ShieldCheck size={11} className="inline mr-1 text-neutral-400" />
-              Untrusted / Public network protection: Disable AutoSave and click <strong>Clean Local Storage</strong> to ensure no document data remains cached on this computer.
+              Untrusted / Public network protection: Disable AutoSave and click <strong>Clean Local Storage</strong> to clear document drafts and snapshots from this computer (delete any personal Gemini API key manually inside AI Assistant).
             </p>
           </div>
 

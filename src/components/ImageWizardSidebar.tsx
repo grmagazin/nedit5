@@ -194,6 +194,12 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
   // Status message
   const [appliedMessage, setAppliedMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!appliedMessage) return;
+    const t = setTimeout(() => setAppliedMessage(null), 3200);
+    return () => clearTimeout(t);
+  }, [appliedMessage]);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
 
@@ -211,7 +217,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
       setImageSrc(pending);
       setTargetWidth(null);
       setAppliedMessage('📸 Loaded snapshot! Ready to resize & paste.');
-      setTimeout(() => setAppliedMessage(null), 3500);
     }
 
     // 3. Subscribe to reactive snapshotStore
@@ -220,7 +225,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
         setImageSrc(newSrc);
         setTargetWidth(null);
         setAppliedMessage('📸 Loaded snapshot! Ready to resize & paste.');
-        setTimeout(() => setAppliedMessage(null), 3500);
       }
     });
 
@@ -231,7 +235,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
         setImageSrc(customEvent.detail.src);
         setTargetWidth(null);
         setAppliedMessage('📸 Loaded snapshot! Ready to resize & paste.');
-        setTimeout(() => setAppliedMessage(null), 3500);
       }
     };
     window.addEventListener('word_image_wizard_load', handleWizardLoad);
@@ -269,7 +272,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
       if (!result.success || !result.dataUrl) {
         if (result.error?.includes('cancelled') || result.error?.includes('denied')) {
           setAppliedMessage('Screen capture was cancelled.');
-          setTimeout(() => setAppliedMessage(null), 2500);
           return;
         }
         throw new Error(result.error || 'Failed to generate screenshot');
@@ -279,12 +281,10 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
       setScreenCaptureSource(result.source || (mode === 'device' ? 'device_screen' : 'document_page'));
       setShowScreenCaptureTool(true);
       setAppliedMessage('✂️ Screen Capture Tool ready! Drag to select an area.');
-      setTimeout(() => setAppliedMessage(null), 3000);
     } catch (err: any) {
       console.error('Failed to capture snapshot in Image Wizard:', err);
       const failMsg = err?.message || 'Screen capture failed.';
       setAppliedMessage(`❌ ${failMsg}`);
-      setTimeout(() => setAppliedMessage(null), 4500);
     } finally {
       setIsCapturing(false);
     }
@@ -296,7 +296,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
     setTargetWidth(null);
     snapshotStore.setLatestSnapshot(capturedAreaUrl, 'snip');
     setAppliedMessage('📸 Snipped area loaded into Image Wizard!');
-    setTimeout(() => setAppliedMessage(null), 3000);
   };
 
   // Check if an image is currently selected in the editor
@@ -498,7 +497,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
 
           // Show applied confirmation
           setAppliedMessage(`Optimized (${format} ${qualityPercent}%, ${outWidth}px)`);
-          setTimeout(() => setAppliedMessage(null), 3000);
         }
       };
 
@@ -532,7 +530,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
             .run();
         }
         setAppliedMessage('Inserted image into document');
-        setTimeout(() => setAppliedMessage(null), 3000);
       };
 
       img.src = imageSrc;
@@ -581,7 +578,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
     }
     setSavedImageLink(trimmed);
     setAppliedMessage(trimmed ? '🔗 Image link updated and saved!' : '🔗 Image link removed');
-    setTimeout(() => setAppliedMessage(null), 3000);
   };
 
   // 2. Immediate Save Alt Text (SEO) (1-parameter update, no format re-encoding)
@@ -592,7 +588,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
     }
     setSavedAltText(altText);
     setAppliedMessage('🏷️ Alt text (SEO) saved to image!');
-    setTimeout(() => setAppliedMessage(null), 3000);
   };
 
   // 3. Immediate Save Caption (1-parameter update, no format re-encoding)
@@ -603,7 +598,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
     }
     setSavedCaption(caption);
     setAppliedMessage('💬 Caption saved to image!');
-    setTimeout(() => setAppliedMessage(null), 3000);
   };
 
   // 4. Insert image as External link (preserves original external URL without base64 conversion)
@@ -616,10 +610,8 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
     } else if (imageSrc && (imageSrc.startsWith('http://') || imageSrc.startsWith('https://'))) {
       externalUrl = imageSrc.trim();
     } else {
-      const entered = window.prompt('Enter external image URL (https://...):', urlInput || '');
-      if (!entered || !entered.trim()) return;
-      externalUrl = entered.trim();
-      setUrlInput(externalUrl);
+      setAppliedMessage('⚠️ Enter a valid https:// image URL in the Image URL field first.');
+      return;
     }
 
     const currentLink = imageLink.trim() || (editor.isActive('link') ? editor.getAttributes('link')?.href : '');
@@ -651,7 +643,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
     setSavedAltText(altText);
     setSavedCaption(caption);
     setAppliedMessage(`🌐 Inserted image as external link (${externalUrl})`);
-    setTimeout(() => setAppliedMessage(null), 3500);
   };
 
   // 5. Make image responsive [save]
@@ -731,7 +722,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
     setSavedAltText(altText);
     setSavedCaption(caption);
     setAppliedMessage('📱 Image set to responsive (100% fluid, height: auto) [saved]!');
-    setTimeout(() => setAppliedMessage(null), 3500);
   };
 
   // Reset to original HVAC sample or clear options
@@ -762,7 +752,6 @@ export const ImageWizardSidebar: React.FC<ImageWizardSidebarProps> = ({ editor, 
     setDisplayHeight(0);
     setSizeKb(0);
     setAppliedMessage('Image removed');
-    setTimeout(() => setAppliedMessage(null), 2500);
   };
 
   return (
