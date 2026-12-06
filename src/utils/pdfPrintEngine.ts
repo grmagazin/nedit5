@@ -46,6 +46,11 @@ export interface PdfInspectionResult {
   extractedText: string;
   extractedHtml: string;
   isCompressedOrEncrypted: boolean;
+  wordCount?: number;
+  imageCount?: number;
+  sourceUrl?: string;
+  usedPdfJs?: boolean;
+  importedAt?: number;
 }
 
 const NAMED_PAGE_SIZE_CSS: Partial<Record<PageSize, string>> = {

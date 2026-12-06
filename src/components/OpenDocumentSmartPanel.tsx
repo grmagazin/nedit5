@@ -28,6 +28,10 @@ import { parseMarkdownString, restoreMarkdownToEditor } from '../utils/markdownH
 import { parseJsonBackupString, restoreJsonBackup } from '../utils/jsonBackupHandler';
 import { escapeHtmlText, sanitizeImportedHtml } from '../utils/htmlSanitizer';
 import { OFFLINE_SAMPLE_IMAGES } from '../utils/offlineSampleAssets';
+import {
+  clearDocumentContentCache,
+  saveLocalContentSnapshot,
+} from '../utils/indexedDbStorage';
 
 interface OpenDocumentSmartPanelProps {
   editor: Editor | null;
@@ -50,6 +54,13 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
   const [processingStatus, setProcessingStatus] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [pdfUrlInput, setPdfUrlInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('wordpad_pdf_import_last_url') || '';
+    } catch {
+      return '';
+    }
+  });
 
   // Hidden file inputs for each card
   const docxInputRef = useRef<HTMLInputElement>(null);
@@ -197,8 +208,9 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
         return;
       }
 
-      // 7. PDF (.pdf) — lazy-loaded PDF.js text, heading & metadata import
+      // 7. PDF (.pdf) — native zero-worker parser preserving formatting & embedded images
       if (extension === 'pdf') {
+        setProcessingStatus(`Cleaning old import cache & importing "${fileName}"...`);
         const { importPdfFile } = await import('../utils/pdfImportEngine');
         const pdfScan = await importPdfFile(file, (page, total) => {
           setProcessingStatus(`Extracting PDF page ${page} of ${total}...`);
@@ -207,15 +219,19 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
           setErrorMessage(`"${fileName}" does not appear to be a valid PDF file.`);
           return;
         }
-        editor.commands.setContent(sanitizeImportedHtml(pdfScan.extractedHtml));
+        // Clear old editor document cache while keeping the freshly saved pdf_import_files_cache intact
+        await clearDocumentContentCache();
+        const cleanHtml = sanitizeImportedHtml(pdfScan.extractedHtml);
+        editor.commands.setContent(cleanHtml);
+        saveLocalContentSnapshot(cleanHtml);
         onUpdateSettings({
           title: pdfScan.title || cleanTitle,
           ...(pdfScan.author ? { author: pdfScan.author } : {}),
         });
         onShowMessage(
-          `Imported PDF "${fileName}" (PDF ${pdfScan.pdfVersion}, ${pdfScan.pageCount} ${
+          `Imported PDF "${fileName}" (${pdfScan.pageCount} ${
             pdfScan.pageCount === 1 ? 'page' : 'pages'
-          }).`
+          }${pdfScan.imageCount ? `, ${pdfScan.imageCount} images` : ''}).`
         );
         onClose();
         return;
@@ -236,6 +252,43 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
       setErrorMessage(
         err?.message || `Could not parse "${fileName}". Ensure the file format is valid.`
       );
+    } finally {
+      setIsProcessing(false);
+      setProcessingStatus(null);
+    }
+  };
+
+  const handleImportPdfUrl = async () => {
+    if (!editor || isProcessing) return;
+    const targetUrl = pdfUrlInput.trim();
+    if (!targetUrl) {
+      setErrorMessage('Enter a direct .pdf web link first.');
+      return;
+    }
+    setIsProcessing(true);
+    setErrorMessage(null);
+    setProcessingStatus('Downloading & extracting PDF from web link...');
+    try {
+      const { importPdfFromUrl } = await import('../utils/pdfImportEngine');
+      const pdfScan = await importPdfFromUrl(targetUrl, (page, total) => {
+        setProcessingStatus(`Extracting PDF page ${page} of ${total}...`);
+      });
+      await clearDocumentContentCache();
+      const cleanHtml = sanitizeImportedHtml(pdfScan.extractedHtml);
+      editor.commands.setContent(cleanHtml);
+      saveLocalContentSnapshot(cleanHtml);
+      onUpdateSettings({
+        title: pdfScan.title || pdfScan.fileName.replace(/\.[^/.]+$/, ''),
+        ...(pdfScan.author ? { author: pdfScan.author } : {}),
+      });
+      onShowMessage(
+        `Imported PDF "${pdfScan.fileName}" (${pdfScan.pageCount} ${
+          pdfScan.pageCount === 1 ? 'page' : 'pages'
+        }${pdfScan.imageCount ? `, ${pdfScan.imageCount} images` : ''}).`
+      );
+      onClose();
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Could not load PDF from web link.');
     } finally {
       setIsProcessing(false);
       setProcessingStatus(null);
@@ -456,7 +509,7 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
                   <h3 className="font-bold text-sm text-neutral-900 group-hover:text-[#dc2626] transition-colors">
                     PDF Document
                   </h3>
-                  <span className="text-[10px] text-neutral-400 font-mono">ISO 32000-2 · Vector Driver</span>
+                  <span className="text-[10px] text-neutral-400 font-mono">Text · Formatting · Images</span>
                 </div>
               </div>
               <span className="text-[10px] px-1.5 py-0.5 rounded font-semibold bg-red-50 text-red-700 border border-red-100">
@@ -464,15 +517,15 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
               </span>
             </div>
 
-            <p className="text-xs text-neutral-600 leading-relaxed mb-4">
-              Inspect document pagination, configure vector print spooling, and preview printable PDF pages.
+            <p className="text-xs text-neutral-600 leading-relaxed mb-3">
+              Open a local .pdf file or web .pdf link directly into the editor while preserving headings, bullets, bold styles, and embedded images.
             </p>
           </div>
 
-          <div className="space-y-2 pt-2 border-t border-neutral-100">
-            <label className="w-full py-2 bg-[#dc2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors cursor-pointer shadow-xs">
-              <FolderOpen size={13} />
-              <span>Scan / Import .pdf</span>
+          <div className="space-y-2.5 pt-2 border-t border-neutral-100">
+            <label className="import-btn-green-pulse w-full py-3 px-3 text-white rounded-xl text-sm font-bold flex items-center justify-center space-x-2 transition-all cursor-pointer shadow-sm">
+              <FolderOpen size={16} />
+              <span>Import .pdf File</span>
               <input
                 ref={pdfInputRef}
                 type="file"
@@ -485,8 +538,35 @@ export const OpenDocumentSmartPanel: React.FC<OpenDocumentSmartPanelProps> = ({
               />
             </label>
 
+            <div className="flex items-center space-x-1.5">
+              <div className="relative flex-1">
+                <Globe size={12} className="text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="url"
+                  value={pdfUrlInput}
+                  onChange={(e) => setPdfUrlInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleImportPdfUrl();
+                    }
+                  }}
+                  placeholder="https://.../file.pdf"
+                  className="w-full pl-7 pr-2 py-1.5 border border-neutral-300 rounded-lg text-[11px] text-neutral-800 focus:outline-none focus:border-[#22c55e]"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => void handleImportPdfUrl()}
+                className="import-btn-green-pulse px-3 py-1.5 text-white rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                Load Link
+              </button>
+            </div>
+
             <button
-              onClick={() => onSwitchTab('pdf')}
+              onClick={() => onSwitchTab('pdf-import')}
               className="w-full py-1.5 bg-neutral-50 hover:bg-red-50/60 text-neutral-700 hover:text-[#dc2626] border border-neutral-200 rounded-lg text-[11px] font-semibold flex items-center justify-center space-x-1 transition-colors cursor-pointer"
             >
               <BookOpen size={12} />

@@ -17,6 +17,7 @@ import {
   Sliders,
   Cpu,
   BookOpen,
+  Globe,
 } from 'lucide-react';
 import { calculateDocumentPages, PAGE_HEIGHT_LOOKUP, PAGE_WIDTH_LOOKUP } from '../utils/pageCalculator';
 import {
@@ -28,6 +29,10 @@ import {
 } from '../utils/pdfPrintEngine';
 import { sanitizeImportedHtml, truncateHtmlSafely } from '../utils/htmlSanitizer';
 import { printEngineDocumentation } from '../utils/printEngineDocs';
+import {
+  clearDocumentContentCache,
+  saveLocalContentSnapshot,
+} from '../utils/indexedDbStorage';
 
 const PAPER_DIMENSION_LABELS: Record<PageSize, string> = {
   a4: '210 × 297 mm',
@@ -51,27 +56,40 @@ interface PdfEngineBackstageSectionProps {
   onClose: () => void;
   onUpdateSettings?: (settings: Partial<DocumentSettings>) => void;
   onPrint?: () => void;
+  initialSubTab?: SubTab;
 }
 
-type SubTab = 'inspector' | 'geometry' | 'rules' | 'architecture';
+type SubTab = 'export' | 'import' | 'geometry' | 'rules' | 'architecture';
 
 export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps> = ({
   editor,
   settings,
   onClose,
   onUpdateSettings,
+  initialSubTab = 'export',
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<SubTab>('inspector');
+  const [activeSubTab, setActiveSubTab] = useState<SubTab>(initialSubTab);
   const [customFilename, setCustomFilename] = useState<string>(
     settings.title ? settings.title.toLowerCase().replace(/[^a-z0-9_-]/g, '_') : 'document'
   );
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [importProgress, setImportProgress] = useState<{ current: number; total: number } | null>(null);
+  const [isDraggingImport, setIsDraggingImport] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedCss, setCopiedCss] = useState<boolean>(false);
   const [pdfScanResult, setPdfScanResult] = useState<PdfInspectionResult | null>(null);
+  const [showCachedPreview, setShowCachedPreview] = useState<boolean>(false);
+  const [pdfUrlInput, setPdfUrlInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('wordpad_pdf_import_last_url') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [lastExportTimestamp, setLastExportTimestamp] = useState<number | null>(null);
 
-  // Print-specific options state
+  // Print-specific options state (Export Cache)
   const [printPaperSize, setPrintPaperSize] = useState<PageSize>(settings.pageSize || 'a4');
   const [printOrientation, setPrintOrientation] = useState<PageOrientation>(settings.orientation || 'portrait');
   const [printMargins, setPrintMargins] = useState<PageMargin>(settings.margins || 'normal');
@@ -91,16 +109,52 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
     };
   }, []);
 
+  // Load separated Export & Import caches independently on mount
+  useEffect(() => {
+    let active = true;
+    void import('../utils/pdfImportEngine')
+      .then(async ({ loadPdfExportCache, loadPdfImportCache }) => {
+        const [exportCached, importCached] = await Promise.all([
+          loadPdfExportCache(),
+          loadPdfImportCache(),
+        ]);
+        if (!active) return;
+        if (exportCached) {
+          setLastExportTimestamp(exportCached.lastUpdatedAt || null);
+          if (typeof exportCached.printBackgrounds === 'boolean') {
+            setPrintBackgrounds(exportCached.printBackgrounds);
+          }
+          if (typeof exportCached.highContrast === 'boolean') {
+            setHighContrast(exportCached.highContrast);
+          }
+        }
+        if (importCached) {
+          setPdfScanResult(importCached);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const notify = (msg: string) => {
     setStatusMessage(msg);
     if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
     statusTimerRef.current = setTimeout(() => setStatusMessage(null), 4000);
   };
 
-  // Calculate estimated page breakdown
+  // Calculate estimated page breakdown only when Export tab is active
   const documentPages = useMemo(() => {
+    if (activeSubTab !== 'export') return [{ pageNumber: 1 }] as any[];
     return calculateDocumentPages(editor, printPaperSize, printOrientation, 0);
-  }, [editor, printPaperSize, printOrientation]);
+  }, [editor, printPaperSize, printOrientation, activeSubTab]);
+
+  // Memoize sanitized preview HTML so typing/dragging doesn't re-parse the whole document
+  const previewHtml = useMemo(() => {
+    if (!editor || activeSubTab !== 'export') return '';
+    return truncateHtmlSafely(sanitizeImportedHtml(editor.getHTML()), 4000);
+  }, [editor, activeSubTab]);
 
   // Synchronize title if settings change
   useEffect(() => {
@@ -116,14 +170,36 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
     if (settings.margins) setPrintMargins(settings.margins);
   }, [settings.pageSize, settings.orientation, settings.margins]);
 
-  // Handle Scan & Optimize
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
+
+  const persistExportCache = (pagesCount: number) => {
+    const now = Date.now();
+    setLastExportTimestamp(now);
+    void import('../utils/pdfImportEngine').then(({ savePdfExportCache }) =>
+      savePdfExportCache({
+        customFilename,
+        paperSize: printPaperSize,
+        orientation: printOrientation,
+        margins: printMargins,
+        printBackgrounds,
+        highContrast,
+        estimatedPages: pagesCount,
+        lastUpdatedAt: now,
+      })
+    );
+  };
+
+  // Handle Scan & Optimize (Export side only)
   const handleScanAndOptimize = () => {
     setIsProcessing(true);
-    notify('Scanning document geometry, table overflows, and print page breaks...');
+    notify('Scanning document geometry, table overflows, and print page breaks for PDF export...');
 
     if (scanTimerRef.current) clearTimeout(scanTimerRef.current);
     scanTimerRef.current = setTimeout(() => {
-      // Inject print stylesheet ahead of time
       injectPdfPrintStyles({
         pageSize: printPaperSize,
         orientation: printOrientation,
@@ -133,17 +209,17 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
         documentTitle: customFilename,
       });
 
+      persistExportCache(documentPages.length);
       setIsProcessing(false);
-      notify(`Optimization Complete: ${documentPages.length} print pages verified for ISO 32000 vector output!`);
-    }, 600);
+      notify(`Export Ready: ${documentPages.length} print pages verified for ISO 32000 vector PDF output!`);
+    }, 450);
   };
 
-  // Trigger Print to PDF
+  // Trigger Print to PDF (Export side only)
   const handleExportToPdf = () => {
     setIsProcessing(true);
-    notify('Preparing document vector driver and launching print spooler...');
+    notify('Preparing document vector driver and launching PDF export spooler...');
 
-    // If parent supplied onUpdateSettings, persist settings
     if (onUpdateSettings) {
       onUpdateSettings({
         pageSize: printPaperSize,
@@ -152,7 +228,8 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
       });
     }
 
-    // Prepare PDF execution
+    persistExportCache(documentPages.length);
+
     executePrintToPdf(
       {
         pageSize: printPaperSize,
@@ -163,13 +240,26 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
         documentTitle: customFilename,
       },
       () => {
-        // Before print: close backstage so the document canvas is visible and active
         onClose();
       },
       () => {
         setIsProcessing(false);
       }
     );
+  };
+
+  const handleClearExportCache = async () => {
+    const { clearPdfExportCache } = await import('../utils/pdfImportEngine');
+    await clearPdfExportCache();
+    setLastExportTimestamp(null);
+    notify('Cleared PDF Export cache.');
+  };
+
+  const handleClearImportCache = async () => {
+    const { clearPdfImportCache } = await import('../utils/pdfImportEngine');
+    await clearPdfImportCache();
+    setPdfScanResult(null);
+    notify('Cleared PDF Import cache cleanly.');
   };
 
   // Handle Load Sample
@@ -195,43 +285,102 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
     }
   };
 
+  const commitPdfResultToEditor = async (
+    scan: PdfInspectionResult,
+    mode: 'replace' | 'insert' = 'replace'
+  ) => {
+    if (!editor) return;
+    const cleanHtml = sanitizeImportedHtml(scan.extractedHtml);
+    if (mode === 'insert') {
+      editor.chain().focus().insertContent(cleanHtml).run();
+      onClose();
+      return;
+    }
+
+    await clearDocumentContentCache();
+    editor.commands.setContent(cleanHtml);
+    saveLocalContentSnapshot(cleanHtml);
+    if (onUpdateSettings) {
+      onUpdateSettings({
+        title: scan.title || scan.fileName.replace(/\.[^/.]+$/, ''),
+        ...(scan.author ? { author: scan.author } : {}),
+      });
+    }
+    setPdfScanResult(scan);
+    setShowCachedPreview(false);
+    // Immediately hide import dialog so user lands in the editor and sees the slow-flashing Import PDF button
+    onClose();
+  };
+
+  // Process local .pdf file and open directly in editor without confirmation wait
+  const processPdfImportFile = async (file: File) => {
+    setIsProcessing(true);
+    setErrorMessage(null);
+    setImportProgress(null);
+    try {
+      const { importPdfFile } = await import('../utils/pdfImportEngine');
+      const scan = await importPdfFile(file, (current, total) => {
+        setImportProgress({ current, total });
+      });
+      if (!scan.isValidPdf) {
+        setErrorMessage(`"${file.name}" does not contain a valid %PDF header.`);
+        return;
+      }
+      await commitPdfResultToEditor(scan, 'replace');
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Failed to parse PDF file.');
+    } finally {
+      setIsProcessing(false);
+      setImportProgress(null);
+    }
+  };
+
+  // Process remote web .pdf link and open directly in editor without confirmation wait
+  const processPdfImportUrl = async () => {
+    const url = pdfUrlInput.trim();
+    if (!url) {
+      setErrorMessage('Please enter a direct .pdf web link to import.');
+      return;
+    }
+    setIsProcessing(true);
+    setErrorMessage(null);
+    setImportProgress(null);
+    try {
+      const { importPdfFromUrl } = await import('../utils/pdfImportEngine');
+      const scan = await importPdfFromUrl(url, (current, total) => {
+        setImportProgress({ current, total });
+      });
+      if (!scan.isValidPdf) {
+        setErrorMessage('The provided web link did not return valid PDF data.');
+        return;
+      }
+      await commitPdfResultToEditor(scan, 'replace');
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Could not import PDF from web link.');
+    } finally {
+      setIsProcessing(false);
+      setImportProgress(null);
+    }
+  };
+
   const handleInspectPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setIsProcessing(true);
-    setErrorMessage(null);
-    try {
-      const { importPdfFile } = await import('../utils/pdfImportEngine');
-      const scan = await importPdfFile(file);
-      setPdfScanResult(scan);
-      if (!scan.isValidPdf) {
-        setErrorMessage(`"${file.name}" does not contain a valid %PDF header.`);
-      } else {
-        notify(
-          `Extracted "${file.name}" (PDF ${scan.pdfVersion}, ${scan.pageCount} ${
-            scan.pageCount === 1 ? 'page' : 'pages'
-          }${scan.extractedText ? `, ${scan.extractedText.split(/\s+/).length} words` : ''}).`
-        );
-      }
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed to inspect PDF file.');
-    } finally {
-      setIsProcessing(false);
-    }
+    await processPdfImportFile(file);
   };
 
-  const handleImportPdfScanToEditor = () => {
-    if (!editor || !pdfScanResult) return;
-    editor.commands.setContent(sanitizeImportedHtml(pdfScanResult.extractedHtml));
-    if (onUpdateSettings) {
-      onUpdateSettings({
-        title: pdfScanResult.title || pdfScanResult.fileName.replace(/\.[^/.]+$/, ''),
-        ...(pdfScanResult.author ? { author: pdfScanResult.author } : {}),
-      });
-    }
-    notify(`Imported scanned PDF content from "${pdfScanResult.fileName}" into editor!`);
-    onClose();
+  const handleImportDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingImport(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    await processPdfImportFile(file);
+  };
+
+  const handleImportPdfScanToEditor = async (mode: 'replace' | 'insert' = 'replace') => {
+    if (!pdfScanResult) return;
+    await commitPdfResultToEditor(pdfScanResult, mode);
   };
 
   // Copy CSS print rules
@@ -324,54 +473,71 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
           </div>
         </div>
 
-        {/* Sub-tabs navigation */}
-        <div className="flex items-center space-x-6 mt-5 border-b border-neutral-200 text-xs">
+        {/* Sub-tabs navigation (Strictly separated Export vs Import) */}
+        <div className="flex items-center space-x-6 mt-5 border-b border-neutral-200 text-xs overflow-x-auto">
           <button
-            onClick={() => setActiveSubTab('inspector')}
-            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer ${
-              activeSubTab === 'inspector'
+            onClick={() => setActiveSubTab('export')}
+            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer shrink-0 ${
+              activeSubTab === 'export'
                 ? 'border-[#dc2626] text-[#b91c1c]'
                 : 'border-transparent text-neutral-500 hover:text-neutral-800'
             }`}
           >
-            <Printer size={14} />
-            <span>1. Live PDF Export &amp; Print Inspector</span>
+            <Download size={14} />
+            <span>1. Export PDF Files</span>
+          </button>
+
+          <button
+            onClick={() => setActiveSubTab('import')}
+            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer shrink-0 ${
+              activeSubTab === 'import'
+                ? 'border-[#dc2626] text-[#b91c1c]'
+                : 'border-transparent text-neutral-500 hover:text-neutral-800'
+            }`}
+          >
+            <Upload size={14} />
+            <span>2. Import PDF Files</span>
+            {pdfScanResult && (
+              <span className="ml-1 px-1.5 py-0.2 rounded-full bg-red-100 text-red-700 text-[10px] font-bold">
+                1
+              </span>
+            )}
           </button>
 
           <button
             onClick={() => setActiveSubTab('geometry')}
-            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer ${
+            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer shrink-0 ${
               activeSubTab === 'geometry'
                 ? 'border-[#dc2626] text-[#b91c1c]'
                 : 'border-transparent text-neutral-500 hover:text-neutral-800'
             }`}
           >
             <Sliders size={14} />
-            <span>2. Page Setup &amp; Geometry</span>
+            <span>3. Page Setup &amp; Geometry</span>
           </button>
 
           <button
             onClick={() => setActiveSubTab('rules')}
-            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer ${
+            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer shrink-0 ${
               activeSubTab === 'rules'
                 ? 'border-[#dc2626] text-[#b91c1c]'
                 : 'border-transparent text-neutral-500 hover:text-neutral-800'
             }`}
           >
             <Cpu size={14} />
-            <span>3. CSS Print Engine &amp; Pagination Rules</span>
+            <span>4. CSS Print Engine Rules</span>
           </button>
 
           <button
             onClick={() => setActiveSubTab('architecture')}
-            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer ${
+            className={`pb-2.5 font-semibold flex items-center space-x-1.5 transition-colors border-b-2 cursor-pointer shrink-0 ${
               activeSubTab === 'architecture'
                 ? 'border-[#dc2626] text-[#b91c1c]'
                 : 'border-transparent text-neutral-500 hover:text-neutral-800'
             }`}
           >
             <BookOpen size={14} />
-            <span>4. ISO 32000 &amp; Vector Print Architecture</span>
+            <span>5. ISO 32000 Architecture</span>
           </button>
         </div>
       </div>
@@ -398,20 +564,23 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
 
       {/* Main Content Area */}
       <div className="flex-1 overflow-y-auto p-8 space-y-6">
-        {/* SUB-TAB 1: LIVE PDF EXPORT & PRINT INSPECTOR */}
-        {activeSubTab === 'inspector' && (
+        {/* SUB-TAB 1: EXPORT PDF FILES (Strictly Export & Print) */}
+        {activeSubTab === 'export' && (
           <div className="space-y-6 max-w-6xl mx-auto">
             {/* Top Action Card */}
             <div className="bg-white border border-neutral-200 rounded-xl p-5 shadow-xs">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-1">
                 <div className="flex items-center space-x-2 text-[#dc2626] font-semibold text-sm">
-                  <Printer size={18} />
-                  <h2 className="text-neutral-800">Live PDF Export &amp; Print Inspector</h2>
+                  <Download size={18} />
+                  <h2 className="text-neutral-800">Export Files (.pdf) &amp; Vector Print Inspector</h2>
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                    Isolated Export Cache
+                  </span>
                 </div>
 
                 {/* Project File Name Input */}
                 <div className="flex items-center space-x-2 shrink-0">
-                  <label className="text-xs font-semibold text-neutral-600">Project Name:</label>
+                  <label className="text-xs font-semibold text-neutral-600">Export File Name:</label>
                   <div className="flex items-center border border-neutral-300 rounded-lg overflow-hidden bg-white shadow-2xs">
                     <input
                       type="text"
@@ -428,7 +597,7 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
               </div>
 
               <p className="text-xs text-neutral-600 mb-4">
-                Export, format, and generate print-ready ISO-compliant PDF documents utilizing native high-resolution vector print drivers with zero server upload.
+                Export your current document to ISO-compliant vector PDF locally. Export settings use their own dedicated cache separate from PDF file imports.
               </p>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -437,10 +606,10 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                   onClick={handleScanAndOptimize}
                   disabled={isProcessing}
                   className="px-4 py-2.5 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-2 shadow-xs transition-colors cursor-pointer disabled:opacity-50"
-                  title="Scan and verify document geometry, table overflows, and print page breaks"
+                  title="Verify document geometry, table overflows, and print page breaks for PDF export"
                 >
                   <Sparkles size={14} className="text-yellow-200" />
-                  <span>{isProcessing ? 'Analyzing...' : 'Scan & Optimize Current Document'}</span>
+                  <span>{isProcessing ? 'Analyzing...' : 'Scan & Optimize for Export'}</span>
                 </button>
 
                 {/* 2. Quick Print Preview */}
@@ -453,7 +622,7 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                   <span>Page Setup &amp; Preview</span>
                 </button>
 
-                {/* 3. Export / Save as PDF (Green Border Highlight) */}
+                {/* 3. Export / Save as PDF */}
                 <button
                   onClick={handleExportToPdf}
                   disabled={isProcessing}
@@ -461,93 +630,32 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                   title="Launch browser print spooler configured to Save as PDF"
                 >
                   <Download size={14} className="text-emerald-200" />
-                  <span>Save / Export to PDF (window.print)</span>
+                  <span>Save / Export to PDF</span>
                 </button>
 
-                {/* 4. Smart Scan & Inspect Local PDF */}
-                <label
-                  className="px-4 py-2.5 bg-white hover:bg-red-50/60 border border-red-200 text-[#b91c1c] rounded-lg text-xs font-semibold flex items-center space-x-2 shadow-2xs transition-colors cursor-pointer"
-                  title="Lazy-load PDF importer to extract text, headings, pages, and metadata from a local .pdf file"
+                {/* 4. Quick Switch to Dedicated Import Tab */}
+                <button
+                  type="button"
+                  onClick={() => setActiveSubTab('import')}
+                  className="import-btn-green-pulse px-4 py-2.5 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all cursor-pointer shadow-xs"
+                  title="Switch to the dedicated PDF Import tab"
                 >
-                  <Upload size={14} />
-                  <span>Scan / Import .pdf</span>
-                  <input
-                    type="file"
-                    accept=".pdf,application/pdf"
-                    onChange={handleInspectPdfUpload}
-                    className="hidden"
-                  />
-                </label>
+                  <Upload size={14} className="text-emerald-100" />
+                  <span>Go to Import .pdf</span>
+                </button>
 
-                <span className="text-[11px] text-neutral-400 italic">
-                  or try sample documents from the menu below
-                </span>
-              </div>
-            </div>
-
-            {pdfScanResult && (
-              <div className="bg-white border border-red-200 rounded-xl p-5 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
-                  <div className="flex items-center space-x-2">
-                    <FileText size={16} className="text-[#dc2626]" />
-                    <span className="text-sm font-bold text-neutral-900">
-                      PDF Smart Scan: {pdfScanResult.fileName}
-                    </span>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-red-50 text-red-700 border border-red-200">
-                      PDF {pdfScanResult.pdfVersion} &bull; {pdfScanResult.pageCount}{' '}
-                      {pdfScanResult.pageCount === 1 ? 'page' : 'pages'}
-                    </span>
-                  </div>
-                  <div className="flex items-center space-x-2">
-                    <button
-                      onClick={handleImportPdfScanToEditor}
-                      className="px-3 py-1.5 bg-[#dc2626] hover:bg-[#b91c1c] text-white rounded-lg text-xs font-semibold cursor-pointer"
-                    >
-                      Import Scanned Content to Editor
-                    </button>
-                    <button
-                      onClick={() => setPdfScanResult(null)}
-                      className="p-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
-                      title="Dismiss scan result"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200">
-                    <span className="text-[10px] uppercase text-neutral-500 block">Title</span>
-                    <span className="font-semibold text-neutral-800 truncate block">
-                      {pdfScanResult.title || 'Untitled'}
-                    </span>
-                  </div>
-                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200">
-                    <span className="text-[10px] uppercase text-neutral-500 block">Author</span>
-                    <span className="font-semibold text-neutral-800 truncate block">
-                      {pdfScanResult.author || 'Unspecified'}
-                    </span>
-                  </div>
-                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200">
-                    <span className="text-[10px] uppercase text-neutral-500 block">Producer</span>
-                    <span className="font-semibold text-neutral-800 truncate block">
-                      {pdfScanResult.producer || pdfScanResult.creator || 'Standard PDF'}
-                    </span>
-                  </div>
-                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200">
-                    <span className="text-[10px] uppercase text-neutral-500 block">Size</span>
-                    <span className="font-semibold text-neutral-800 block">
-                      {(pdfScanResult.fileSizeBytes / 1024).toFixed(1)} KB
-                    </span>
-                  </div>
-                </div>
-                {pdfScanResult.extractedText && (
-                  <div className="p-2.5 bg-neutral-50 rounded-lg border border-neutral-200 text-xs text-neutral-700 max-h-24 overflow-y-auto whitespace-pre-wrap leading-relaxed">
-                    {pdfScanResult.extractedText.slice(0, 500)}
-                    {pdfScanResult.extractedText.length > 500 ? '…' : ''}
-                  </div>
+                {lastExportTimestamp && (
+                  <button
+                    type="button"
+                    onClick={handleClearExportCache}
+                    className="px-3 py-2 text-[11px] font-medium text-neutral-500 hover:text-red-700 hover:bg-red-50 rounded-lg border border-transparent hover:border-red-200 transition-colors cursor-pointer"
+                    title={`Export preset cached at ${new Date(lastExportTimestamp).toLocaleTimeString()}`}
+                  >
+                    Clear Export Cache
+                  </button>
                 )}
               </div>
-            )}
+            </div>
 
             {/* Metrics Cards (5 in a row) */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3.5">
@@ -819,10 +927,7 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
                         {editor ? (
                           <div
                             dangerouslySetInnerHTML={{
-                              __html: truncateHtmlSafely(
-                                sanitizeImportedHtml(editor.getHTML()),
-                                4000
-                              ),
+                              __html: previewHtml,
                             }}
                             className="ProseMirror pointer-events-none prose prose-sm max-w-none"
                           />
@@ -854,7 +959,194 @@ export const PdfEngineBackstageSection: React.FC<PdfEngineBackstageSectionProps>
           </div>
         )}
 
-        {/* SUB-TAB 2: PAGE SETUP & GEOMETRY */}
+        {/* SUB-TAB 2: IMPORT PDF FILES (Local File or Web Link — Zero-Wait Direct Load) */}
+        {activeSubTab === 'import' && (
+          <div className="space-y-5 max-w-5xl mx-auto">
+            <div className="bg-white border border-neutral-200 rounded-xl p-6 shadow-xs space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-neutral-100 pb-4">
+                <div>
+                  <div className="flex items-center space-x-2">
+                    <Upload size={18} className="text-[#dc2626]" />
+                    <h2 className="text-base font-bold text-neutral-900">Import PDF File or Web Link into Editor</h2>
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
+                      Direct Import &bull; LocalStorage
+                    </span>
+                  </div>
+                  <p className="text-xs text-neutral-500 mt-1">
+                    Select a local .pdf file or enter a direct web .pdf link. Formatting (headings, bold, alignment, bullets) and embedded images load immediately into the editor, then this dialog closes automatically.
+                  </p>
+                </div>
+
+                {pdfScanResult && (
+                  <button
+                    type="button"
+                    onClick={handleClearImportCache}
+                    className="px-3 py-1.5 border border-neutral-200 hover:border-red-200 hover:bg-red-50 text-neutral-600 hover:text-red-700 rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                  >
+                    Clear Import Cache
+                  </button>
+                )}
+              </div>
+
+              {/* Option 1: Local .pdf Drag & Drop / File Upload Zone */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingImport(true);
+                }}
+                onDragLeave={() => setIsDraggingImport(false)}
+                onDrop={handleImportDrop}
+                className={`border-2 border-dashed rounded-xl p-7 text-center transition-colors ${
+                  isDraggingImport
+                    ? 'border-[#22c55e] bg-emerald-50/50'
+                    : 'border-neutral-300 bg-neutral-50/60 hover:border-emerald-400 hover:bg-emerald-50/20'
+                }`}
+              >
+                <div className="w-12 h-12 rounded-xl bg-red-100 text-[#dc2626] flex items-center justify-center mx-auto mb-3">
+                  <Upload size={22} />
+                </div>
+                <p className="text-sm font-bold text-neutral-800">
+                  Drop a local .pdf file here or click the Import button below
+                </p>
+                <p className="text-xs text-neutral-500 mt-1 mb-5">
+                  Opens immediately into the editor with text formatting and extracted images.
+                </p>
+
+                <label className="import-btn-green-pulse inline-flex items-center space-x-2.5 px-7 py-3.5 text-white rounded-xl text-sm font-bold shadow-md transition-all cursor-pointer active:scale-95">
+                  <Upload size={18} className="text-emerald-100" />
+                  <span>{isProcessing ? 'Importing PDF...' : 'Select .pdf File & Open Now'}</span>
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    onChange={handleInspectPdfUpload}
+                    disabled={isProcessing}
+                    className="hidden"
+                  />
+                </label>
+
+                {isProcessing && importProgress && (
+                  <div className="max-w-sm mx-auto mt-4 space-y-1.5">
+                    <div className="flex justify-between text-[11px] font-medium text-neutral-600">
+                      <span>Extracting pages, formatting &amp; images...</span>
+                      <span>
+                        {importProgress.current} / {importProgress.total}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-neutral-200 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#22c55e] transition-all duration-150"
+                        style={{
+                          width: `${Math.min(100, Math.round((importProgress.current / Math.max(1, importProgress.total)) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Option 2: Web .pdf Link Input (Persisted in localStorage) */}
+              <div className="border border-neutral-200 rounded-xl p-5 bg-neutral-50/40 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2">
+                    <Globe size={16} className="text-emerald-600" />
+                    <span className="text-sm font-bold text-neutral-800">Import PDF from Web Link (URL)</span>
+                  </div>
+                  <span className="text-[11px] text-neutral-500">Saved locally in browser</span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <input
+                    type="url"
+                    value={pdfUrlInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPdfUrlInput(val);
+                      try {
+                        localStorage.setItem('wordpad_pdf_import_last_url', val);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void processPdfImportUrl();
+                      }
+                    }}
+                    placeholder="https://example.com/document.pdf"
+                    disabled={isProcessing}
+                    className="flex-1 px-3.5 py-3 border border-neutral-300 rounded-xl text-xs sm:text-sm text-neutral-800 bg-white focus:outline-none focus:border-[#22c55e] focus:ring-2 focus:ring-emerald-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void processPdfImportUrl()}
+                    disabled={isProcessing}
+                    className="import-btn-green-pulse px-6 py-3.5 text-white rounded-xl text-sm font-bold flex items-center justify-center space-x-2 shadow-sm transition-all cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    <Globe size={16} />
+                    <span>{isProcessing ? 'Loading...' : 'Import PDF Link'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Compact Cached PDF Row (Preview hidden by default so Import buttons stay front-and-center) */}
+              {pdfScanResult && (
+                <div className="bg-neutral-50 border border-neutral-200 rounded-xl px-4 py-3 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <FileText size={15} className="text-[#dc2626]" />
+                      <span className="font-bold text-neutral-900">{pdfScanResult.fileName}</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white text-neutral-700 border border-neutral-200">
+                        {pdfScanResult.pageCount} {pdfScanResult.pageCount === 1 ? 'page' : 'pages'}
+                      </span>
+                      {typeof pdfScanResult.imageCount === 'number' && pdfScanResult.imageCount > 0 && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          {pdfScanResult.imageCount} {pdfScanResult.imageCount === 1 ? 'image' : 'images'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowCachedPreview((prev) => !prev)}
+                        className="px-2.5 py-1 bg-white hover:bg-neutral-100 border border-neutral-300 text-neutral-700 rounded-lg text-[11px] font-semibold cursor-pointer"
+                      >
+                        {showCachedPreview ? 'Hide Cached Preview' : 'Show Cached Preview'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleImportPdfScanToEditor('insert')}
+                        className="px-2.5 py-1 bg-white hover:bg-neutral-100 border border-neutral-300 text-neutral-700 rounded-lg text-[11px] font-semibold cursor-pointer"
+                      >
+                        Insert at Cursor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleImportPdfScanToEditor('replace')}
+                        className="import-btn-green-pulse px-3 py-1.5 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                      >
+                        Re-open Cached PDF
+                      </button>
+                    </div>
+                  </div>
+
+                  {showCachedPreview && (
+                    <div className="p-3 bg-white rounded-lg border border-neutral-200 text-xs text-neutral-700 max-h-48 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                      {pdfScanResult.extractedText
+                        ? `${pdfScanResult.extractedText.slice(0, 1800)}${
+                            pdfScanResult.extractedText.length > 1800 ? '…' : ''
+                          }`
+                        : 'No selectable text layer detected (image/vector PDF).'}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* SUB-TAB 3: PAGE SETUP & GEOMETRY */}
         {activeSubTab === 'geometry' && (
           <div className="space-y-6 max-w-5xl mx-auto">
             <div className="bg-white border border-neutral-200 rounded-xl p-6 shadow-xs space-y-6">

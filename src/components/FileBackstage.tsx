@@ -75,7 +75,7 @@ interface FileBackstageProps {
   totalPages?: number;
 }
 
-export type BackstageTab = 'info' | 'new' | 'open' | 'backup' | 'docx' | 'htmlzip' | 'odf' | 'markdown' | 'pdf' | 'save' | 'print';
+export type BackstageTab = 'info' | 'new' | 'open' | 'backup' | 'docx' | 'htmlzip' | 'odf' | 'markdown' | 'pdf' | 'pdf-import' | 'save' | 'print';
 
 export const FileBackstage: React.FC<FileBackstageProps> = ({
   editor,
@@ -317,7 +317,9 @@ ${editor.getHTML()}
             <button
               onClick={() => setActiveTab('pdf')}
               className={`w-full flex items-center space-x-2.5 px-3 py-2 rounded cursor-pointer transition-colors ${
-                activeTab === 'pdf' ? 'bg-white/25 text-white font-bold shadow-xs' : 'hover:bg-white/10 text-white/90'
+                activeTab === 'pdf' || activeTab === 'pdf-import'
+                  ? 'bg-white/25 text-white font-bold shadow-xs'
+                  : 'hover:bg-white/10 text-white/90'
               }`}
             >
               <div className="w-4 h-4 rounded bg-[#dc2626] text-white flex items-center justify-center font-bold text-[10px] leading-none shrink-0 shadow-2xs">
@@ -730,7 +732,7 @@ ${editor.getHTML()}
         )}
 
         {/* PDF EXPORT & PRINT ENGINE TAB */}
-        {activeTab === 'pdf' && (
+        {(activeTab === 'pdf' || activeTab === 'pdf-import') && (
           <React.Suspense
             fallback={
               <div className="flex-1 flex items-center justify-center p-12 text-xs text-neutral-500">
@@ -748,6 +750,7 @@ ${editor.getHTML()}
               onClose={onClose}
               onUpdateSettings={onUpdateSettings}
               onPrint={onPrint}
+              initialSubTab={activeTab === 'pdf-import' ? 'import' : 'export'}
             />
           </React.Suspense>
         )}

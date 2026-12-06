@@ -13,7 +13,8 @@ import {
   LayoutGrid,
   Sparkles,
   Maximize2,
-  MessageSquare
+  MessageSquare,
+  FileUp,
 } from 'lucide-react';
 import { DocumentSettings, ThemeMode } from '../types';
 import { BackstageTab } from './FileBackstage';
@@ -232,8 +233,18 @@ export const RibbonHeader: React.FC<RibbonHeaderProps> = ({
         isSepiaHeader={isSepiaHeader}
       />
 
-      {/* Right side: Themes, AI, Zen (Focus), Comments (with badge), Dark/Light Mode */}
+      {/* Right side: Import PDF, Themes, AI, Zen (Focus), Comments (with badge), Dark/Light Mode */}
       <div className="flex items-center space-x-2">
+        {/* Prominent Bigger PDF Import Button with Slow-Flashing Green Background */}
+        <button
+          onClick={() => onOpenBackstage('pdf-import')}
+          title="Import .pdf file or web link directly into editor"
+          className="import-btn-green-pulse flex items-center space-x-1.5 px-4 py-1.5 rounded-lg active:scale-95 text-white font-bold text-xs sm:text-[13px] transition-all shadow-sm cursor-pointer shrink-0"
+        >
+          <FileUp size={16} className="text-emerald-100 shrink-0" />
+          <span className="tracking-tight">Import PDF</span>
+        </button>
+
         {/* 1. Themes (open the file new templates) */}
         <button
           onClick={onOpenThemes ? onOpenThemes : () => onOpenBackstage()}
