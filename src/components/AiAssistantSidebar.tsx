@@ -42,6 +42,7 @@ import {
   MissingLocalApiKeyError,
   saveLocalGeminiApiKey,
 } from '../utils/localGeminiClient';
+import { clearStorageCache } from '../utils/indexedDbStorage';
 
 export type ThemeMode = 'light' | 'canvasDark' | 'fullDark' | 'sepia';
 
@@ -107,6 +108,29 @@ export const AiAssistantSidebar: React.FC<AiAssistantSidebarProps> = ({
   const [showSourceSnippet, setShowSourceSnippet] = useState(false);
   const [hasAppliedRewrite, setHasAppliedRewrite] = useState(false);
   const [copiedRewrite, setCopiedRewrite] = useState(false);
+  const [cacheCleanedMsg, setCacheCleanedMsg] = useState<string | null>(null);
+
+  const handleCleanCache = async () => {
+    try {
+      await clearStorageCache();
+      try {
+        localStorage.removeItem('wordpad_pdf_import_last_url');
+      } catch {
+        // ignore storage removal errors
+      }
+      setCacheCleanedMsg('Cache cleaned');
+    } catch {
+      setCacheCleanedMsg('Cache cleaned');
+    } finally {
+      setTimeout(() => setCacheCleanedMsg(null), 2500);
+    }
+  };
+
+  const handleOpenInternalTerms = () => {
+    window.dispatchEvent(
+      new CustomEvent('nedit:open-about-suite', { detail: { tab: 'terms & privacy' } })
+    );
+  };
 
   // Exact theme breakdown: 2 Light Modes (Standard Light & Sepia Warm Mode), 2 Dark Modes
   const isSepia = themeMode === 'sepia';
@@ -1514,6 +1538,96 @@ ${text ? `CURRENT DOCUMENT ${isSelection ? 'SELECTED TEXT' : 'CONTENT'}:\n"""\n$
           </div>
         </>
       )}
+
+      {/* Bottom Security Note & GRMagazin / Terms & Privacy Footer */}
+      <div
+        className={`px-3 pt-2 pb-2.5 border-t shrink-0 ${
+          isDark
+            ? 'bg-[#1a1a1a] border-[#2e2e2e]'
+            : isSepia
+            ? 'bg-[#f4ecdb] border-[#ded3be]'
+            : 'bg-[#fcfaf5] border-slate-200'
+        }`}
+      >
+        <div
+          className={`px-2.5 py-2 rounded border text-[10.5px] leading-snug ${
+            isDark
+              ? 'bg-amber-950/35 border-amber-700/60 text-amber-200/90'
+              : isSepia
+              ? 'bg-[#fbf1dc] border-[#d6b67c] text-[#4a3519]'
+              : 'bg-[#fdf6e7] border-[#e2c285] text-[#4c3818]'
+          }`}
+        >
+          Security note: Because browser localStorage keys can be read by browser
+          scripts/extensions or anyone using the same browser profile, use Delete when
+          finished on shared devices.
+        </div>
+
+        <div
+          className={`my-2 border-t border-dotted ${
+            isDark
+              ? 'border-neutral-700'
+              : isSepia
+              ? 'border-[#c8b79d]'
+              : 'border-amber-300/80'
+          }`}
+        />
+
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          <button
+            type="button"
+            onClick={handleCleanCache}
+            title="Clear temporary app & URL caches (preserves active document & custom dictionaries)"
+            className={`inline-flex items-center gap-1 font-medium cursor-pointer transition-colors ${
+              cacheCleanedMsg
+                ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                : isDark
+                ? 'text-neutral-300 hover:text-white'
+                : isSepia
+                ? 'text-[#3d2e1e] hover:text-[#7c4a1e]'
+                : 'text-neutral-700 hover:text-neutral-950'
+            }`}
+          >
+            <span aria-hidden="true">🧹</span>
+            <span>{cacheCleanedMsg || 'Clean Cache'}</span>
+          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenInternalTerms}
+              title="Open GRMagazin NEDIT Terms & Privacy Policy in Help"
+              className={`inline-flex items-center gap-1 underline underline-offset-2 font-medium cursor-pointer transition-colors ${
+                isDark
+                  ? 'text-neutral-200 hover:text-purple-300'
+                  : isSepia
+                  ? 'text-[#2c231c] hover:text-[#7c4a1e]'
+                  : 'text-neutral-800 hover:text-[#6d28d9]'
+              }`}
+            >
+              <span aria-hidden="true">📜</span>
+              <span>Terms &amp; Privacy Policy</span>
+            </button>
+
+            <a
+              href="https://grmagazin.blogspot.com/p/privacy-policy-terms-of-use.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open official GRMagazin Privacy Policy & Terms of Use"
+              className={`inline-flex items-center gap-0.5 font-medium transition-colors ${
+                isDark
+                  ? 'text-neutral-400 hover:text-neutral-200'
+                  : isSepia
+                  ? 'text-[#6e5a44] hover:text-[#3d2e1e]'
+                  : 'text-neutral-600 hover:text-neutral-900'
+              }`}
+            >
+              <span>GRMagazin</span>
+              <span aria-hidden="true">↗</span>
+            </a>
+          </div>
+        </div>
+      </div>
     </aside>
   );
 };

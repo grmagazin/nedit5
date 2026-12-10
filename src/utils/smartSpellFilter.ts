@@ -472,7 +472,10 @@ const RE_FN_CALL = /\b[a-zA-Z_$][a-zA-Z0-9_$.]*\([^()\r\n]{0,120}\)/g;
 /**
  * Find protected multi-character contexts (HTML/XML blocks, code blocks, quotes, brackets, CSS blocks, comments, URLs, emails, function calls)
  */
-export function findProtectedRanges(rawText: string): RangeSpan[] {
+export function findProtectedRanges(
+  rawText: string,
+  options?: { codeOnly?: boolean }
+): RangeSpan[] {
   const ranges: RangeSpan[] = [];
 
   const addMatches = (regex: RegExp, reason: string) => {
@@ -517,23 +520,23 @@ export function findProtectedRanges(rawText: string): RangeSpan[] {
   addMatches(RE_CSS_DECL, 'css-declaration');
   addMatches(RE_CSS_SIMPLE_DECL, 'css-simple-declaration');
 
-  // 5. Quoted text contexts: "...", “...”, and external '...' (preserving English/French apostrophes)
-  addMatches(RE_DOUBLE_QUOTE, 'double-quote');
-  addMatches(RE_SMART_DOUBLE_QUOTE, 'smart-double-quote');
-  {
-    RE_SINGLE_QUOTE.lastIndex = 0;
-    let qm: RegExpExecArray | null;
-    while ((qm = RE_SINGLE_QUOTE.exec(rawText)) !== null) {
-      ranges.push({
-        start: qm.index + qm[1].length,
-        end: qm.index + qm[0].length,
-        reason: 'single-quote',
-      });
+  // 5-6. Quoted & square-bracketed spans: skip stripping when preserving prose context so mid-sentence nouns aren't deleted
+  if (!options?.codeOnly) {
+    addMatches(RE_DOUBLE_QUOTE, 'double-quote');
+    addMatches(RE_SMART_DOUBLE_QUOTE, 'smart-double-quote');
+    {
+      RE_SINGLE_QUOTE.lastIndex = 0;
+      let qm: RegExpExecArray | null;
+      while ((qm = RE_SINGLE_QUOTE.exec(rawText)) !== null) {
+        ranges.push({
+          start: qm.index + qm[1].length,
+          end: qm.index + qm[0].length,
+          reason: 'single-quote',
+        });
+      }
     }
+    addMatches(RE_SQUARE_BRACKETS, 'square-brackets');
   }
-
-  // 6. Bracketed & angle-bracketed contexts: [word], <word>
-  addMatches(RE_SQUARE_BRACKETS, 'square-brackets');
   addMatches(RE_ANGLE_BRACKETS, 'angle-brackets');
 
   // 7. Full URLs & www links (stop cleanly before trailing sentence punctuation so prose after URL is preserved)
@@ -581,20 +584,23 @@ export function buildFilteredPayload(
     ignoredWords: Set<string>;
     extraAllowedWords?: Set<string>;
     extraProtectedRanges?: RangeSpan[];
+    preserveProseTokens?: boolean;
   }
 ): FilteredDocumentPayload {
-  const protectedRanges = findProtectedRanges(rawText);
+  const protectedRanges = findProtectedRanges(rawText, {
+    codeOnly: options.preserveProseTokens,
+  });
   const combinedProtected = options.extraProtectedRanges?.length
     ? [...protectedRanges, ...options.extraProtectedRanges].sort((a, b) => a.start - b.start || a.end - b.end)
     : protectedRanges;
   const skippedRanges: RangeSpan[] = [...combinedProtected];
 
-  // Scan unprotected gaps for token-level pre-filtering
+  // Scan unprotected gaps for token-level pre-filtering (skipped when preserving intact sentence context for API)
   const tokenRegex = /[^\s()[\]{}"'«»“”<>]+/g;
   let cursor = 0;
 
   const scanGap = (gapStart: number, gapEnd: number) => {
-    if (gapEnd <= gapStart) return;
+    if (gapEnd <= gapStart || options.preserveProseTokens) return;
     const slice = rawText.slice(gapStart, gapEnd);
     tokenRegex.lastIndex = 0;
     let m: RegExpExecArray | null;
@@ -628,11 +634,13 @@ export function buildFilteredPayload(
     }
   };
 
-  for (const r of combinedProtected) {
-    scanGap(cursor, r.start);
-    cursor = Math.max(cursor, r.end);
+  if (!options.preserveProseTokens) {
+    for (const r of combinedProtected) {
+      scanGap(cursor, r.start);
+      cursor = Math.max(cursor, r.end);
+    }
+    scanGap(cursor, rawText.length);
   }
-  scanGap(cursor, rawText.length);
 
   // Sort & merge all skipped ranges
   skippedRanges.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -734,31 +742,42 @@ export function shouldSuppressApiMatch(
     ignoreUppercase: boolean;
     ignoredWords: Set<string>;
     extraAllowedWords?: Set<string>;
+  },
+  extraMeta?: {
+    categoryId?: string;
+    issueType?: string;
+    replacements?: string[];
   }
 ): boolean {
   const trimmed = rawWord.trim();
   if (!trimmed) return true;
 
-  // Suppress whitespace/punctuation/casing artifacts next to skipped tokens or masked spans
+  // Suppress whitespace/punctuation/casing artifacts (sentence-start capitalization, bullets, post-colon casing)
   if (
     ruleId === 'WHITESPACE_RULE' ||
     ruleId === 'DOUBLE_PUNCTUATION' ||
     ruleId === 'UNPAIRED_BRACKETS' ||
     ruleId === 'COMMA_PARENTHESIS_WHITESPACE' ||
-    ruleId === 'EN_QUOTES'
+    ruleId === 'EN_QUOTES' ||
+    ruleId === 'UPPERCASE_SENTENCE_START' ||
+    extraMeta?.categoryId === 'CASING' ||
+    /UPPERCASE|LOWERCASE|CAPS_AFTER|CAPITALIZ|CASE_SENSITIV/i.test(ruleId)
   ) {
     return true;
   }
 
-  // If a skipped span immediately precedes this token, suppress artificial sentence-start capitalization warning
-  if (ruleId === 'UPPERCASE_SENTENCE_START') {
-    const precededBySkipped = skippedRanges.some(
-      (r) => r.end <= origStart && origStart - r.end <= 4
-    );
-    if (precededBySkipped) return true;
+  // Never flag a correctly spelled word solely because a rule wants to change its capitalization (e.g. "εγκατάσταση" -> "Εγκατάσταση")
+  if (extraMeta?.replacements && extraMeta.replacements.length > 0) {
+    const nonEmptyReps = extraMeta.replacements.map((r) => r.trim()).filter(Boolean);
+    if (
+      nonEmptyReps.length > 0 &&
+      nonEmptyReps.every((r) => r.toLowerCase() === trimmed.toLowerCase())
+    ) {
+      return true;
+    }
   }
 
-  // If the match span overlaps any skipped range, suppress it
+  // If the match span overlaps any skipped range (e.g. URL/HTML/quote/code block), suppress it
   for (const r of skippedRanges) {
     if (origStart < r.end && origEnd > r.start) {
       return true;

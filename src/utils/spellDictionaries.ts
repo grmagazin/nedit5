@@ -308,8 +308,8 @@ export function learnAcceptedCorrection(
     return { nextDict: current, learned: false };
   }
 
-  // Only learn when the user actually picked a different correction string
-  if (typoWord.trim() === correction) {
+  // Only learn when the user picked an actual spelling correction (never case-only sentence-start variants)
+  if (typoWord.trim() === correction || key === correction.toLowerCase()) {
     return { nextDict: current, learned: false };
   }
 
@@ -366,7 +366,8 @@ export function learnAcceptedCorrectionsBatch(
       correction === 'Correction unavailable' ||
       key.length > 100 ||
       correction.length > 120 ||
-      item.word.trim() === correction
+      item.word.trim() === correction ||
+      key === correction.toLowerCase()
     ) {
       continue;
     }

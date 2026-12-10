@@ -68,6 +68,7 @@ import {
   AutoCorrectionItem,
 } from './utils/AutoCorrect';
 import type { BackstageTab } from './components/FileBackstage';
+import type { AboutTab } from './components/AboutSuiteModal';
 import { Maximize2 } from 'lucide-react';
 import { compressImageToDataUrl } from './utils/imageCompressor';
 import {
@@ -164,6 +165,10 @@ const FxWizardSidebar = safeLazy(
   () => import('./components/FxWizardSidebar').then((m) => ({ default: m.FxWizardSidebar })),
   { name: 'FxWizardSidebar', timeoutMs: 12000 }
 );
+const AboutSuiteModal = safeLazy(
+  () => import('./components/AboutSuiteModal'),
+  { name: 'AboutSuiteModal', timeoutMs: 12000 }
+);
 
 const SidebarLoadingFallback = () => (
   <div className="w-84 sm:w-88 flex-shrink-0 bg-white dark:bg-neutral-800 border-l border-slate-200 dark:border-neutral-700 flex items-center justify-center p-8 text-xs text-slate-400 dark:text-neutral-400">
@@ -204,6 +209,7 @@ export default function App() {
   const [showBackstage, setShowBackstage] = useState(false);
   const [showFindReplace, setShowFindReplace] = useState(false);
   const [showStatsModal, setShowStatsModal] = useState(false);
+  const [aboutSuiteTab, setAboutSuiteTab] = useState<AboutTab | null>(null);
   const [isSaved, setIsSaved] = useState(true);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'failed'>('saved');
   const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
@@ -250,6 +256,17 @@ export default function App() {
   const handleOpenBackstageNormal = useCallback(() => {
     setBackstageInitialTab('info');
     setShowBackstage(true);
+  }, []);
+
+  useEffect(() => {
+    const handleOpenAboutSuite = (event: Event) => {
+      const customEvent = event as CustomEvent<{ tab?: AboutTab }>;
+      setAboutSuiteTab(customEvent.detail?.tab || 'futures');
+    };
+    window.addEventListener('nedit:open-about-suite', handleOpenAboutSuite);
+    return () => {
+      window.removeEventListener('nedit:open-about-suite', handleOpenAboutSuite);
+    };
   }, []);
 
   const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(() => {
@@ -911,10 +928,10 @@ export default function App() {
     }
   }, [editor, settings.viewMode]);
 
-  // Sync document.title with document name and Nedit v5.5 branding
+  // Sync document.title with document name and NEDIT V5.6 branding
   useEffect(() => {
     const docName = settings.title?.trim();
-    document.title = docName ? `${docName} - Nedit v5.5` : 'Nedit v5.5';
+    document.title = docName ? `${docName} - NEDIT V5.6` : 'NEDIT V5.6';
   }, [settings.title]);
 
   // Listen for open-fx-wizard dispatched from math extension node clicks
@@ -1774,6 +1791,26 @@ export default function App() {
             <DocumentStatsModal
               stats={stats}
               onClose={handleCloseStatsModal}
+            />
+          </Suspense>
+        </LazyModuleBoundary>
+      )}
+
+      {aboutSuiteTab !== null && (
+        <LazyModuleBoundary
+          moduleName="AboutSuiteModal"
+          onClose={() => setAboutSuiteTab(null)}
+          variant="modal"
+          fallbackTitle="Nedit v5.6 Suite Guide"
+        >
+          <Suspense fallback={null}>
+            <AboutSuiteModal
+              isOpen={true}
+              initialTab={aboutSuiteTab}
+              onClose={() => {
+                setAboutSuiteTab(null);
+                editor?.commands.focus();
+              }}
             />
           </Suspense>
         </LazyModuleBoundary>

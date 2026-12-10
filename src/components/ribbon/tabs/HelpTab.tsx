@@ -3,7 +3,6 @@ import { Editor } from '@tiptap/react';
 import { RibbonIcon } from '../RibbonIcons';
 import { DocumentSettings } from '../../../types';
 
-const AboutSuiteModal = React.lazy(() => import('../../AboutSuiteModal'));
 const KeyboardShortcutsModal = React.lazy(() => import('../../modals/KeyboardShortcutsModal'));
 const QuickGuideModal = React.lazy(() => import('../../modals/QuickGuideModal'));
 
@@ -25,7 +24,6 @@ export const HelpTab: React.FC<HelpTabProps> = ({
   // Modal states
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showQuickGuideModal, setShowQuickGuideModal] = useState(false);
-  const [showAboutModal, setShowAboutModal] = useState(false);
 
   // Document Read / Speech Synthesis State
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -221,13 +219,33 @@ export const HelpTab: React.FC<HelpTabProps> = ({
 
           {/* Button 3: About */}
           <button
-            onClick={() => setShowAboutModal(true)}
-            title="About Nedit v5.5 & Version Information"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent('nedit:open-about-suite', { detail: { tab: 'futures' } })
+              )
+            }
+            title="About Nedit v5.6 & Version Information"
             className="flex flex-col items-center justify-center px-3 py-1 rounded hover:bg-neutral-100 text-neutral-700 transition-colors cursor-pointer"
           >
             <RibbonIcon name="info" size={22} className="text-[#185abd] mb-1" />
             <span className="text-[11px] leading-tight text-center text-neutral-800">
-              About<br />Nedit5.5
+              About<br />Nedit 5.6
+            </span>
+          </button>
+
+          {/* Button 4: Terms & Privacy */}
+          <button
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent('nedit:open-about-suite', { detail: { tab: 'terms & privacy' } })
+              )
+            }
+            title="GRMagazin NEDIT Terms of Use & Privacy Policy"
+            className="flex flex-col items-center justify-center px-3 py-1 rounded hover:bg-neutral-100 text-neutral-700 transition-colors cursor-pointer"
+          >
+            <RibbonIcon name="shield-check" size={22} className="text-[#185abd] mb-1" />
+            <span className="text-[11px] leading-tight text-center text-neutral-800">
+              Terms &amp;<br />Privacy
             </span>
           </button>
         </div>
@@ -489,29 +507,6 @@ export const HelpTab: React.FC<HelpTabProps> = ({
             isOpen={showQuickGuideModal}
             onClose={() => {
               setShowQuickGuideModal(false);
-              editor?.commands.focus();
-            }}
-          />
-        </React.Suspense>
-      )}
-
-      {showAboutModal && (
-        <React.Suspense
-          fallback={
-            <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-[100] p-4">
-              <div className="bg-white dark:bg-[#1e1e1e] rounded-2xl p-6 shadow-2xl flex flex-col items-center space-y-3">
-                <div className="w-8 h-8 border-3 border-[#0062ff] border-t-transparent rounded-full animate-spin" />
-                <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-                  Loading Nedit v5.5 Suite Information...
-                </span>
-              </div>
-            </div>
-          }
-        >
-          <AboutSuiteModal
-            isOpen={showAboutModal}
-            onClose={() => {
-              setShowAboutModal(false);
               editor?.commands.focus();
             }}
           />

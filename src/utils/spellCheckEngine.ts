@@ -83,6 +83,8 @@ interface CachedMatchItem {
   length: number;
   message: string;
   ruleId: string;
+  categoryId?: string;
+  issueType?: string;
   replacements: string[];
 }
 
@@ -195,7 +197,7 @@ function resolveWithLocalSpellJson(
     if (!entry) continue;
 
     const casedCorrection = applyWordCasing(w, entry.correction);
-    if (casedCorrection === w) continue;
+    if (casedCorrection === w || casedCorrection.toLowerCase() === lower) continue;
 
     const rawRange = mapFilteredSpanToRaw(offsetMap, rawText.length, m.index, w.length);
     if (!rawRange) continue;
@@ -238,7 +240,11 @@ function resolveWithLocalSpellJson(
 
     const rawSugs = entry.suggestions?.length ? entry.suggestions : [entry.correction];
     const suggestions = Array.from(
-      new Set(rawSugs.map((s) => applyWordCasing(w, s)).filter((s) => s !== w))
+      new Set(
+        rawSugs
+          .map((s) => applyWordCasing(w, s))
+          .filter((s) => s !== w && s.toLowerCase() !== lower)
+      )
     );
 
     if (suggestions.length === 0) continue;
@@ -433,14 +439,14 @@ export async function runSmartSpellCheck(
     extraAllowedWords: acceptedTargets,
   };
 
-  // Step 1: Invariant base pre-filtering (without user ignore/spell words)
-  // This keeps base paragraph hashes stable even as local dictionaries learn!
+  // Step 1: Invariant base masking (only code/HTML/URL/email/marks; keeps prose words intact so sentence boundaries never break)
   const basePayload = buildFilteredPayload(rawText, {
     ignoreSymbols,
     ignoreUppercase,
     ignoredWords: EMPTY_WORD_SET,
     extraAllowedWords: EMPTY_WORD_SET,
     extraProtectedRanges: markProtectedRanges,
+    preserveProseTokens: true,
   });
 
   if (!basePayload.filteredText.trim()) {
@@ -482,7 +488,9 @@ export async function runSmartSpellCheck(
     message: string,
     ruleId: string,
     replacements: string[],
-    idPrefix: string
+    idPrefix: string,
+    categoryId?: string,
+    issueType?: string
   ): string | null => {
     const rawWord = rawText.slice(rawStart, rawEnd).trim();
     if (!rawWord) return null;
@@ -495,7 +503,8 @@ export async function runSmartSpellCheck(
         rawEnd,
         ruleId,
         combinedProtectedSpans,
-        filterOptions
+        filterOptions,
+        { categoryId, issueType, replacements }
       )
     ) {
       return null;
@@ -519,7 +528,9 @@ export async function runSmartSpellCheck(
       return lowerKey;
     }
 
-    const filteredSugs = replacements.filter((v) => v && v.trim() !== rawWord).slice(0, 5);
+    const filteredSugs = replacements
+      .filter((v) => v && v.trim() !== rawWord && v.trim().toLowerCase() !== lowerKey)
+      .slice(0, 5);
     addOrAppendIssue(
       issueByLowerKey,
       lowerKey,
@@ -561,7 +572,7 @@ export async function runSmartSpellCheck(
     );
     if (!rawSpan) continue;
 
-    const pCacheKey = `${selectedLang}::${block.hash}`;
+    const pCacheKey = `v2::${selectedLang}::${block.hash}`;
     const cachedMatches = !forceRefresh ? paragraphMatchCache.get(pCacheKey) : undefined;
 
     if (cachedMatches) {
@@ -576,7 +587,9 @@ export async function runSmartSpellCheck(
           cm.message,
           cm.ruleId,
           cm.replacements,
-          `cache-${cacheHits}-${i}`
+          `cache-${cacheHits}-${i}`,
+          cm.categoryId,
+          cm.issueType
         );
       }
       continue;
@@ -601,7 +614,7 @@ export async function runSmartSpellCheck(
       continue;
     }
 
-    // Build masked payload ONLY for this uncached paragraph (hiding ignore.json + handled spell.json spans)
+    // Keep prose tokens intact (ignore/uppercase/spell spans are suppressed post-API) so sentences are never mutilated
     const rawSlice = rawText.slice(rawSpan.start, rawSpan.end);
     const localExtraProtected: RangeSpan[] = [];
     for (const r of markProtectedRanges) {
@@ -613,19 +626,11 @@ export async function runSmartSpellCheck(
         });
       }
     }
-    for (const h of handledSpans) {
-      if (h.end > rawSpan.start && h.start < rawSpan.end) {
-        localExtraProtected.push({
-          start: Math.max(0, h.start - rawSpan.start),
-          end: Math.min(rawSlice.length, h.end - rawSpan.start),
-          reason: h.reason,
-        });
-      }
-    }
 
     const blockApiPayload = buildFilteredPayload(rawSlice, {
       ...filterOptions,
       extraProtectedRanges: localExtraProtected,
+      preserveProseTokens: true,
     });
 
     if (!blockApiPayload.filteredText.trim() || !/[\p{L}]/u.test(blockApiPayload.filteredText)) {
@@ -729,8 +734,9 @@ export async function runSmartSpellCheck(
         bodyParams.append('language', selectedLang);
         bodyParams.append(
           'disabledRules',
-          'WHITESPACE_RULE,UNPAIRED_BRACKETS,COMMA_PARENTHESIS_WHITESPACE,EN_QUOTES'
+          'WHITESPACE_RULE,UNPAIRED_BRACKETS,COMMA_PARENTHESIS_WHITESPACE,EN_QUOTES,UPPERCASE_SENTENCE_START'
         );
+        bodyParams.append('disabledCategories', 'CASING');
 
         apiCallsMade++;
         const response = await fetch('https://api.languagetool.org/v2/check', {
@@ -797,6 +803,8 @@ export async function runSmartSpellCheck(
             length: relRawRange.end - relRawRange.start,
             message: String(match.message || 'Possible spelling mistake found.'),
             ruleId: String(match.rule?.id || ''),
+            categoryId: String(match.rule?.category?.id || ''),
+            issueType: String(match.rule?.issueType || ''),
             replacements: (match.replacements || []).map((r: any) => String(r.value || '')),
           };
           owner.matches.push(cachedItem);
@@ -807,7 +815,9 @@ export async function runSmartSpellCheck(
             cachedItem.message,
             cachedItem.ruleId,
             cachedItem.replacements,
-            `api-${cIdx}-${i}`
+            `api-${cIdx}-${i}`,
+            cachedItem.categoryId,
+            cachedItem.issueType
           );
         }
 
@@ -844,7 +854,7 @@ export async function runSmartSpellCheck(
 
     for (const block of needApiBlocks) {
       if (block.dispatchEnd <= coveredUntilDispatchOffset) {
-        setParagraphCache(`${selectedLang}::${block.hash}`, block.matches);
+        setParagraphCache(`v2::${selectedLang}::${block.hash}`, block.matches);
 
         for (const fw of block.flaggedWordsLower) {
           excludedFromClean.add(fw);

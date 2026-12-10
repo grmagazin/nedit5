@@ -1,6 +1,6 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { BookOpen, Sparkles, X, Calculator, Image as ImageIcon, Volume2, FileText, Check } from 'lucide-react';
+import { BookOpen, Sparkles, X, Calculator, Image as ImageIcon, Volume2, FileText, Globe, FileUp, Cpu } from 'lucide-react';
 
 export interface QuickGuideModalProps {
   isOpen: boolean;
@@ -24,7 +24,7 @@ export const QuickGuideModal: React.FC<QuickGuideModalProps> = ({
           <div className="flex items-center space-x-2 text-[#185abd] dark:text-blue-400">
             <BookOpen size={20} />
             <h3 className="text-sm font-bold text-neutral-800 dark:text-neutral-100">
-              Nedit v5.5 Quick Guide &amp; Feature Walkthrough
+              Nedit v5.6 Quick Guide &amp; Feature Walkthrough
             </h3>
           </div>
           <button
@@ -36,6 +36,54 @@ export const QuickGuideModal: React.FC<QuickGuideModalProps> = ({
         </div>
 
         <div className="py-4 space-y-3 max-h-[70vh] overflow-y-auto text-xs text-neutral-700 dark:text-neutral-300 pr-1">
+          {/* v5.6 Feature A: Web Browser Spell System */}
+          <div className="p-3 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 rounded-lg">
+            <div className="font-semibold text-sky-900 dark:text-sky-300 mb-1 flex items-center justify-between">
+              <span className="flex items-center space-x-1.5">
+                <Globe size={14} className="text-sky-600 dark:text-sky-400" />
+                <span>Web Browser Spell System &amp; Spell Check v2 (v5.6)</span>
+              </span>
+              <span className="text-[10px] bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 font-bold px-1.5 py-0.2 rounded">
+                New v5.6
+              </span>
+            </div>
+            <p className="text-sky-800 dark:text-sky-200 leading-relaxed text-[11px]">
+              In the <strong>Review</strong> tab, click <strong>Spell Browser</strong> to open the native <strong>&ldquo;Spell using browser&rdquo;</strong> toolbar with 1-click toggle and quick setup guides for Chrome, Edge, Firefox, Android, and iPhone — or run <strong>Spell Check v2</strong> for local <code>spell.json</code> / <code>ignore.json</code> dictionary proofing.
+            </p>
+          </div>
+
+          {/* v5.6 Feature B: New PDF Import System */}
+          <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-lg">
+            <div className="font-semibold text-emerald-900 dark:text-emerald-300 mb-1 flex items-center justify-between">
+              <span className="flex items-center space-x-1.5">
+                <FileUp size={14} className="text-emerald-600 dark:text-emerald-400" />
+                <span>New PDF Import System (File &amp; Web Link) (v5.6)</span>
+              </span>
+              <span className="text-[10px] bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-bold px-1.5 py-0.2 rounded">
+                New v5.6
+              </span>
+            </div>
+            <p className="text-emerald-800 dark:text-emerald-200 leading-relaxed text-[11px]">
+              Click the green <strong>Import PDF</strong> button in the header or File Backstage to load a local <code>.pdf</code> file or web URL straight into the editor, preserving document styles, headings, and embedded images.
+            </p>
+          </div>
+
+          {/* v5.6 Feature C: DOCX & PDF Engines Optimized */}
+          <div className="p-3 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 rounded-lg">
+            <div className="font-semibold text-indigo-900 dark:text-indigo-300 mb-1 flex items-center justify-between">
+              <span className="flex items-center space-x-1.5">
+                <Cpu size={14} className="text-indigo-600 dark:text-indigo-400" />
+                <span>DOCX &amp; PDF Engines Optimized (v5.6)</span>
+              </span>
+              <span className="text-[10px] bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 font-bold px-1.5 py-0.2 rounded">
+                v5.6 Core
+              </span>
+            </div>
+            <p className="text-indigo-800 dark:text-indigo-200 leading-relaxed text-[11px]">
+              Separate import/export caches with automatic pre-import cleanup eliminate stale file conflicts, accelerating ECMA-376 <code>.docx</code> roundtrips and lazy-loaded PDF import/export pipelines.
+            </p>
+          </div>
+
           {/* Feature 1: Table Tools & Smart Math */}
           <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-lg">
             <div className="font-semibold text-emerald-900 dark:text-emerald-300 mb-1 flex items-center justify-between">

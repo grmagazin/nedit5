@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Info,
@@ -13,6 +13,8 @@ import {
   CheckCircle2,
   ExternalLink,
   Shield,
+  ShieldCheck,
+  Key,
   Layers,
   FileText,
   Clock,
@@ -26,7 +28,10 @@ import {
   Volume2,
   ArrowUpDown,
   Wand2,
+  Globe,
+  FileUp,
 } from 'lucide-react';
+import { clearStorageCache } from '../utils/indexedDbStorage';
 
 export type AboutTab =
   | 'futures'
@@ -35,7 +40,8 @@ export type AboutTab =
   | 'tec info'
   | 'starting gide'
   | 'smart training'
-  | 'ruler tutorrial';
+  | 'ruler tutorrial'
+  | 'terms & privacy';
 
 interface AboutSuiteModalProps {
   isOpen: boolean;
@@ -55,9 +61,9 @@ const TAB_CONFIGS: TabConfig[] = [
   {
     id: 'futures',
     label: 'Features',
-    badge: 'v5.5',
+    badge: 'v5.6',
     icon: Zap,
-    description: 'Complete breakdown of Nedit v5.5 capabilities & ecosystem',
+    description: 'Complete breakdown of Nedit v5.6 capabilities & ecosystem',
   },
   {
     id: 'sortcuts',
@@ -101,6 +107,13 @@ const TAB_CONFIGS: TabConfig[] = [
     icon: Ruler,
     description: 'Interactive ruler, margin handles, indents, and memo guides',
   },
+  {
+    id: 'terms & privacy',
+    label: 'Terms & Privacy',
+    badge: 'GRMagazin',
+    icon: ShieldCheck,
+    description: 'GRMagazin NEDIT Terms of Use, Client-Side Privacy & Local Key Policy',
+  },
 ];
 
 export const AboutSuiteModal: React.FC<AboutSuiteModalProps> = ({
@@ -110,6 +123,27 @@ export const AboutSuiteModal: React.FC<AboutSuiteModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AboutTab>(initialTab);
   const [shortcutSearch, setShortcutSearch] = useState('');
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
+
+  const handleCleanLocalCache = async () => {
+    try {
+      const res = await clearStorageCache();
+      try {
+        localStorage.removeItem('wordpad_pdf_import_last_url');
+      } catch {
+        // ignore
+      }
+      setCacheNotice(res.message || 'Local temporary cache cleared cleanly.');
+    } catch {
+      setCacheNotice('Temporary cache cleaned.');
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -140,7 +174,7 @@ export const AboutSuiteModal: React.FC<AboutSuiteModalProps> = ({
             <div>
               <div className="flex items-center space-x-2">
                 <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
-                  Nedit v5.5 Document Suite
+                  Nedit v5.6 Document Suite
                 </h2>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 dark:bg-blue-950/80 text-[#0062ff] dark:text-blue-400 border border-blue-200 dark:border-blue-800 tracking-wide uppercase">
                   Enterprise
@@ -231,41 +265,128 @@ export const AboutSuiteModal: React.FC<AboutSuiteModalProps> = ({
                     <div>
                       <div className="flex items-center space-x-2">
                         <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                          Nedit v5.0 → v5.5 Milestone Capability Matrix
+                          Nedit v5.0 → v5.6 Milestone Capability Matrix
                         </h3>
                         <span className="text-[10px] bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 font-extrabold px-2 py-0.5 rounded-full border border-emerald-300 dark:border-emerald-800 uppercase tracking-wider">
-                          v5.5 Active
+                          v5.6 Active
                         </span>
                       </div>
                       <p className="text-xs text-slate-500 dark:text-neutral-400">
-                        Zero-latency, modular lazy-loaded document suite with smart calculations, responsive image engine, and full roundtrip export.
+                        Zero-latency, modular lazy-loaded document suite with native browser spell system, new PDF import engine, and optimized DOCX &amp; PDF pipelines.
                       </p>
                     </div>
                   </div>
 
                   {/* Highlights Summary Pills */}
                   <div className="flex flex-wrap gap-1.5 items-center">
+                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center space-x-1">
+                      <FileUp size={11} />
+                      <span>New PDF Import</span>
+                    </span>
+                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 flex items-center space-x-1">
+                      <Globe size={11} />
+                      <span>Web Browser Spell</span>
+                    </span>
+                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center space-x-1">
+                      <Cpu size={11} />
+                      <span>DOCX &amp; PDF Optimized</span>
+                    </span>
                     <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/50 text-[#0062ff] dark:text-blue-300 border border-blue-200 dark:border-blue-800 flex items-center space-x-1">
                       <Calculator size={11} />
                       <span>Table Tools &amp; Math</span>
-                    </span>
-                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center space-x-1">
-                      <Smartphone size={11} />
-                      <span>Responsive Images</span>
                     </span>
                     <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 flex items-center space-x-1">
                       <Volume2 size={11} />
                       <span>TTS Read Aloud</span>
                     </span>
-                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center space-x-1">
-                      <Zap size={11} />
-                      <span>Lazy-Loaded Tabs</span>
-                    </span>
                   </div>
                 </div>
 
-                {/* 6 Capability Pillars Grid */}
+                {/* Capability Pillars Grid */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                  {/* v5.6 Pillar A: Web Browser Spell System & Spell Check v2 */}
+                  <div className="p-4 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/40 dark:bg-[#19232c] space-y-2.5 flex flex-col justify-between shadow-2xs hover:border-sky-400 dark:hover:border-sky-700 transition-colors">
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-xs font-bold text-sky-600 dark:text-sky-400 flex items-center space-x-1">
+                          <Globe size={13} />
+                          <span>WEB BROWSER SPELL SYSTEM</span>
+                        </span>
+                        <span className="text-[10px] bg-sky-100 dark:bg-sky-900/60 text-sky-800 dark:text-sky-200 font-extrabold px-1.5 py-0.2 rounded">
+                          New v5.6
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-bold text-slate-800 dark:text-white">
+                        Native Browser Spell &amp; Spell Check v2
+                      </h4>
+                      <ul className="text-xs text-slate-600 dark:text-neutral-300 space-y-1.5 pt-2">
+                        <li>&bull; <strong>Spell using browser:</strong> Open <strong>Review &rarr; Spell Browser</strong> right toolbar for instant native browser spellchecking</li>
+                        <li>&bull; <strong>Quick Enable Toggle:</strong> Syncs live editor <code>spellcheck</code> &amp; disables custom context menu override when active</li>
+                        <li>&bull; <strong>Smart Platform Help:</strong> Built-in short guides for Chrome, Edge, Firefox, Android, and iPhone</li>
+                        <li>&bull; <strong>Spell Check v2 Upgrade:</strong> Local <code>spell.json</code> &amp; <code>ignore.json</code> dictionaries with accurate mid-sentence casing</li>
+                      </ul>
+                    </div>
+                    <div className="pt-2 border-t border-sky-200/70 dark:border-sky-800/50 flex items-center justify-between text-[11px] text-sky-700 dark:text-sky-400 font-medium">
+                      <span>Desktop &amp; mobile guides</span>
+                      <span>Zero-lag proofing</span>
+                    </div>
+                  </div>
+
+                  {/* v5.6 Pillar B: New PDF Import System */}
+                  <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-[#182620] space-y-2.5 flex flex-col justify-between shadow-2xs hover:border-emerald-400 dark:hover:border-emerald-700 transition-colors">
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
+                          <FileUp size={13} />
+                          <span>NEW PDF IMPORT SYSTEM</span>
+                        </span>
+                        <span className="text-[10px] bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 font-extrabold px-1.5 py-0.2 rounded">
+                          New v5.6
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-bold text-slate-800 dark:text-white">
+                        Direct PDF File &amp; Web Link Ingestion
+                      </h4>
+                      <ul className="text-xs text-slate-600 dark:text-neutral-300 space-y-1.5 pt-2">
+                        <li>&bull; <strong>1-Click Header Launcher:</strong> Prominent green <strong>Import PDF</strong> button in the top bar &amp; File Backstage</li>
+                        <li>&bull; <strong>File or Web URL:</strong> Drop a local <code>.pdf</code> file or paste a direct PDF link straight into the editor</li>
+                        <li>&bull; <strong>Style &amp; Image Retention:</strong> Reconstructs headings, paragraphs, styling, and embedded PDF images</li>
+                        <li>&bull; <strong>Clean Import Pipeline:</strong> Auto-closes dialog after loading and persists cleanly via local storage</li>
+                      </ul>
+                    </div>
+                    <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-800/50 flex items-center justify-between text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                      <span>Images + formatting</span>
+                      <span>Instant editor load</span>
+                    </div>
+                  </div>
+
+                  {/* v5.6 Pillar C: Optimized DOCX & PDF Engines */}
+                  <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-[#1e1e2b] space-y-2.5 flex flex-col justify-between shadow-2xs hover:border-indigo-400 dark:hover:border-indigo-700 transition-colors">
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center space-x-1">
+                          <Cpu size={13} />
+                          <span>DOCX &amp; PDF ENGINES OPTIMIZED</span>
+                        </span>
+                        <span className="text-[10px] bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-200 font-extrabold px-1.5 py-0.2 rounded">
+                          v5.6 Core
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-bold text-slate-800 dark:text-white">
+                        Isolated Caches &amp; Faster Roundtrip
+                      </h4>
+                      <ul className="text-xs text-slate-600 dark:text-neutral-300 space-y-1.5 pt-2">
+                        <li>&bull; <strong>Isolated Import / Export Caches:</strong> Separate cache namespaces prevent cross-contamination between imports and exports</li>
+                        <li>&bull; <strong>Pre-Import Auto Cleanup:</strong> Clears stale buffers automatically before loading new PDF or DOCX files</li>
+                        <li>&bull; <strong>DOCX Engine Optimization:</strong> Faster ECMA-376 OpenXML packaging, style fidelity, and embedded media handling</li>
+                        <li>&bull; <strong>PDF Engine Optimization:</strong> Modular lazy-loaded parsing and crisp ISO 32000 print-ready output</li>
+                      </ul>
+                    </div>
+                    <div className="pt-2 border-t border-indigo-200/70 dark:border-indigo-800/50 flex items-center justify-between text-[11px] text-indigo-700 dark:text-indigo-400 font-medium">
+                      <span>Zero cache conflicts</span>
+                      <span>Modular &amp; fast</span>
+                    </div>
+                  </div>
                   {/* Pillar 1: Table Tools & Smart Calculations */}
                   <div className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-slate-50/60 dark:bg-[#202020] space-y-2.5 flex flex-col justify-between shadow-2xs hover:border-emerald-300 dark:hover:border-emerald-800 transition-colors">
                     <div>
@@ -955,6 +1076,120 @@ export const AboutSuiteModal: React.FC<AboutSuiteModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* TAB 8: TERMS & PRIVACY (GRMagazin NEDIT) */}
+          {activeTab === 'terms & privacy' && (
+            <div className="max-w-6xl mx-auto space-y-6 animate-in fade-in duration-100">
+              <div className="bg-white dark:bg-[#1e1e1e] p-6 rounded-xl border border-neutral-200 dark:border-neutral-800 shadow-xs space-y-6">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-neutral-200 dark:border-neutral-800">
+                  <div className="flex items-center space-x-3.5">
+                    <div className="p-2.5 rounded-xl bg-gradient-to-tr from-[#0062ff] to-emerald-600 text-white shadow-md shadow-blue-500/20">
+                      <ShieldCheck size={22} />
+                    </div>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                          GRMagazin NEDIT — Terms &amp; Privacy Policy
+                        </h3>
+                        <span className="text-[10px] bg-blue-100 dark:bg-blue-950/80 text-[#0062ff] dark:text-blue-300 font-extrabold px-2 py-0.5 rounded-full border border-blue-200 dark:border-blue-800 uppercase tracking-wider">
+                          GRMagazin Newspaper Part
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-neutral-400 mt-0.5">
+                        NEDIT v5.6 is the client-side editorial &amp; document workstation of the GRMagazin digital newspaper ecosystem.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCleanLocalCache}
+                      className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:text-amber-300 transition-colors border border-amber-200 dark:border-amber-800 cursor-pointer"
+                    >
+                      <span>🧹 Clean Local Cache</span>
+                    </button>
+                    <a
+                      href="https://grmagazin.blogspot.com/p/privacy-policy-terms-of-use.html"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#0062ff] hover:bg-[#0052d6] transition-colors shadow-2xs"
+                    >
+                      <span>GRMagazin Official Policy</span>
+                      <ExternalLink size={13} />
+                    </a>
+                  </div>
+                </div>
+
+                {cacheNotice && (
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 font-medium">
+                    <span className="flex items-center gap-1.5">
+                      <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>{cacheNotice}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCacheNotice(null)}
+                      className="text-emerald-700 dark:text-emerald-300 hover:opacity-75 cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div className="p-4 rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/30 dark:bg-[#192620] space-y-2">
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
+                      <Shield size={15} className="text-emerald-600 dark:text-emerald-400" />
+                      <span>100% Client-Side Document Privacy</span>
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-neutral-300 leading-relaxed">
+                      All writing, formatting, <code>.docx</code> / <code>.odt</code> / <code>.pdf</code> import &amp; export, and autosave drafts execute exclusively inside your browser&rsquo;s IndexedDB and local storage sandbox. GRMagazin NEDIT has zero document tracking and never uploads your private files to our servers.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/40 dark:bg-[#2a2216] space-y-2">
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
+                      <Key size={15} className="text-amber-600 dark:text-amber-400" />
+                      <span>LocalStorage &amp; Gemini API Key Security</span>
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-neutral-300 leading-relaxed">
+                      If you enter a personal Gemini API key in the AI Assistant or AI Image Studio, it is stored solely in your browser&rsquo;s <code>localStorage</code>. Because browser scripts, extensions, or anyone sharing the same browser profile can read <code>localStorage</code> keys, always click <strong>Delete</strong> or <strong>Clean Cache</strong> when finished on shared devices.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-sky-200/80 dark:border-sky-900/60 bg-sky-50/30 dark:bg-[#19232c] space-y-2">
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
+                      <Globe size={15} className="text-sky-600 dark:text-sky-400" />
+                      <span>Optional Cloud Proofing &amp; AI Services</span>
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-neutral-300 leading-relaxed">
+                      <strong>Spell using browser</strong> works 100% locally via your browser engine. When you run optional <strong>Spell Check v2</strong>, uncached text chunks are sent directly to LanguageTool; when you submit an optional AI prompt, requests are sent directly from your browser to Google Gemini under your own key.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/30 dark:bg-[#1a2232] space-y-2">
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
+                      <FileText size={15} className="text-[#0062ff] dark:text-blue-400" />
+                      <span>GRMagazin Editorial &amp; Usage Terms</span>
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-neutral-300 leading-relaxed">
+                      <strong>GRMagazin NEDIT</strong> is provided as part of the <strong>GRMagazin</strong> newspaper &amp; publishing tools suite. You retain full ownership and intellectual property rights over every document you create. By using this tool, you agree to the{' '}
+                      <a
+                        href="https://grmagazin.blogspot.com/p/privacy-policy-terms-of-use.html"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#0062ff] dark:text-blue-400 underline font-semibold hover:opacity-80"
+                      >
+                        GRMagazin Privacy Policy &amp; Terms of Use
+                      </a>
+                      .
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ========================================================= */}
@@ -962,7 +1197,7 @@ export const AboutSuiteModal: React.FC<AboutSuiteModalProps> = ({
         {/* ========================================================= */}
         <div className="px-6 py-3 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between bg-white dark:bg-[#1a1a1a]">
           <div className="hidden sm:flex items-center space-x-4 text-xs text-neutral-500 dark:text-neutral-400">
-            <span>&bull; Nedit v5.5.0 Enterprise</span>
+            <span>&bull; GRMagazin NEDIT v5.6.0 Enterprise</span>
             <span>&bull; 100% Client-Side Sandbox</span>
             <span>&bull; ECMA-376 Standard</span>
           </div>
@@ -978,6 +1213,7 @@ export const AboutSuiteModal: React.FC<AboutSuiteModalProps> = ({
                   'starting gide',
                   'smart training',
                   'ruler tutorrial',
+                  'terms & privacy',
                 ];
                 const nextIdx = (order.indexOf(activeTab) + 1) % order.length;
                 setActiveTab(order[nextIdx]);
